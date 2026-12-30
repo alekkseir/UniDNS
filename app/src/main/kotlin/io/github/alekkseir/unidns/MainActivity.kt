@@ -1,0 +1,253 @@
+package io.github.alekkseir.unidns
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.VpnService
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource as tr
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
+private val Night = Color(0xFF0C111D)
+private val Panel = Color(0xFF171F30)
+private val Mint = Color(0xFF63E7C3)
+private val Muted = Color(0xFFA8B5C9)
+private val Violet = Color(0xFFB6AEFF)
+private val Peach = Color(0xFFFFB693)
+
+fun Phase.title() = when (this) {
+    Phase.OFF -> R.string.off
+    Phase.WAITING -> R.string.waiting
+    Phase.ACTIVE -> R.string.active
+    Phase.FALLBACK -> R.string.fallback
+    Phase.PRIVATE -> R.string.private_dns
+    Phase.CHECKING -> R.string.checking
+    Phase.ERROR -> R.string.error
+}
+
+class MainActivity : ComponentActivity() {
+    private var denied by mutableStateOf(false)
+    private val vpn = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (it.resultCode == Activity.RESULT_OK) startDns() else denied = true
+    }
+    private val notify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { prepareDns() }
+    private fun service(action: String? = null) = Intent(this, DnsService::class.java).setAction(action)
+    private fun startDns() { startForegroundService(service()) }
+    private fun prepareDns() {
+        val intent = VpnService.prepare(this)
+        if (intent != null) vpn.launch(intent) else startDns()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            var lang by remember { mutableStateOf(prefs.getString("lang", "en")!!) }
+            val ctx = remember(lang, LocalConfiguration.current) { localized(lang) }
+            val state by DnsService.status.collectAsStateWithLifecycle()
+            var consent by rememberSaveable { mutableStateOf(false) }
+            var editor by rememberSaveable { mutableStateOf(false) }
+            var primary by remember { mutableStateOf(Provider.valueOf(prefs.getString("provider", Provider.CLOUDFLARE.name)!!)) }
+            var hosts by remember { mutableStateOf(prefs.getString("hosts", "")!!) }
+            CompositionLocalProvider(LocalContext provides ctx, LocalConfiguration provides ctx.resources.configuration) {
+                MaterialTheme(colorScheme = darkColorScheme(
+                    primary = Mint, onPrimary = Night, secondary = Violet, background = Night,
+                    surface = Panel, onSurface = Color.White, surfaceContainerHigh = Panel
+                )) {
+                    Surface(Modifier.fillMaxSize(), color = Night) {
+                        Dashboard(state, lang, primary, hosts, denied, change = {
+                            lang = it
+                            prefs.edit().putString("lang", it).apply()
+                            if (state.running) startService(service(DnsService.LANGUAGE))
+                        }, toggle = {
+                            denied = false
+                            if (state.running) startService(service(DnsService.STOP)) else consent = true
+                        }, edit = { editor = true }, check = { startService(service(DnsService.CHECK)) })
+                    }
+                    if (consent) AlertDialog(
+                        onDismissRequest = { consent = false },
+                        title = { Text(tr(R.string.consent)) },
+                        text = { Text(tr(R.string.notice)) },
+                        dismissButton = { TextButton({ consent = false }) { Text(tr(R.string.cancel)) } },
+                        confirmButton = { Button({
+                            consent = false
+                            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                                != PackageManager.PERMISSION_GRANTED) notify.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            else prepareDns()
+                        }) { Text(tr(R.string.connect)) } }
+                    )
+                    if (editor && !state.running) Editor(primary, hosts, { editor = false }) { p, h ->
+                        primary = p
+                        hosts = h
+                        prefs.edit().putString("provider", p.name).putString("hosts", h).apply()
+                        editor = false
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Dashboard(
+    state: Status, lang: String, primary: Provider, hosts: String, denied: Boolean,
+    change: (String) -> Unit, toggle: () -> Unit, edit: () -> Unit, check: () -> Unit
+) {
+    val live = state.phase == Phase.ACTIVE
+    val color = when (state.phase) {
+        Phase.ACTIVE -> Mint
+        Phase.ERROR, Phase.FALLBACK, Phase.PRIVATE -> Peach
+        else -> Violet
+    }
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.ic_unidns), null, Modifier.size(36.dp))
+            Text("UniDNS", Modifier.weight(1f).padding(start = 9.dp), fontSize = 23.sp, fontWeight = FontWeight.Bold)
+            val label = tr(R.string.language)
+            Row(Modifier.background(Panel, CircleShape).padding(3.dp)) {
+                listOf("en", "ru").forEach { code ->
+                    val chosen = code == lang
+                    Box(Modifier.size(48.dp, 42.dp).clip(CircleShape)
+                        .background(if (chosen) Violet else Color.Transparent)
+                        .semantics { selected = chosen }.clickable(onClickLabel = label) { change(code) },
+                        contentAlignment = Alignment.Center) {
+                        Text(code.uppercase(), fontWeight = FontWeight.Bold, color = if (chosen) Night else Muted)
+                    }
+                }
+            }
+        }
+        Box(Modifier.size(154.dp).background(Brush.radialGradient(listOf(color.copy(.20f), Night)), CircleShape),
+            contentAlignment = Alignment.Center) {
+            val label = tr(if (state.running) R.string.stop else R.string.connect)
+            Canvas(Modifier.size(114.dp).clip(CircleShape).clickable(role = Role.Button, onClick = toggle)
+                .semantics { contentDescription = label }) {
+                val r = size.width / 2
+                drawCircle(color.copy(.10f))
+                drawCircle(color, r - 2.dp.toPx(), style = Stroke(1.5.dp.toPx()))
+                drawArc(color, -53f, 286f, false, Offset(.59f*r, .61f*r),
+                    androidx.compose.ui.geometry.Size(.82f*r, .82f*r), style = Stroke(4.dp.toPx(), cap = StrokeCap.Round))
+                drawLine(color, Offset(r,.51f*r), Offset(r, .98f*r), 4.dp.toPx(), StrokeCap.Round)
+            }
+        }
+        Text(tr(state.phase.title()), color = color, fontSize = 23.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        Note(tr(when {
+            denied -> R.string.denied
+            state.phase == Phase.PRIVATE -> R.string.strict_help
+            state.phase == Phase.ERROR -> R.string.error_help
+            state.phase == Phase.FALLBACK -> R.string.fallback_help
+            else -> R.string.help
+        }), center = true)
+        Button(toggle, Modifier.fillMaxWidth().heightIn(min = 50.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = if (state.running) Panel else Mint,
+                contentColor = if (state.running) Color.White else Night)) {
+            Text(tr(if (state.running) R.string.stop else R.string.connect), fontSize = 16.sp)
+        }
+        Block {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Note(tr(if (live) R.string.dns else R.string.provider))
+                    Text(state.dns.ifBlank { primary.title }, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                }
+                if (!state.running) TextButton(edit) { Text(tr(R.string.edit)) }
+                else Text(tr(R.string.auto), color = Mint, fontSize = 13.sp)
+            }
+            HorizontalDivider(color = Muted.copy(.2f))
+            Row {
+                Column(Modifier.weight(1f)) { Note(tr(R.string.queries)); Text(state.queries.toString(), fontSize = 19.sp) }
+                Column(Modifier.weight(1f)) { Note(tr(R.string.switches)); Text(state.switches.toString(), fontSize = 19.sp) }
+            }
+            Note(tr(R.string.smart))
+            Text(state.smart.ifBlank { hosts.ifBlank { tr(R.string.standard) } }, color = Violet)
+            if (state.running) Note(tr(R.string.locked))
+        }
+        Block {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(tr(R.string.services), Modifier.weight(1f), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                TextButton(check, enabled = live && !state.checking) { Text(tr(R.string.check)) }
+            }
+            services.keys.forEach { name ->
+                val code = state.codes[name]
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, Modifier.weight(1f))
+                    Text(when {
+                        state.checking -> "…"
+                        code == null -> tr(R.string.unchecked)
+                        code == 0 -> tr(R.string.failed)
+                        else -> "HTTP $code"
+                    }, color = when (code) { null -> Muted; in 200..399 -> Mint; else -> Peach }, fontSize = 14.sp)
+                }
+            }
+            HorizontalDivider(color = Muted.copy(.2f))
+            Note(tr(R.string.diagnostics))
+        }
+        Note("UniDNS  ·  0.1.0 α", true)
+    }
+}
+
+@Composable
+private fun Block(content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(22.dp)).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+}
+
+@Composable
+private fun Note(text: String, center: Boolean = false) {
+    Text(text, color = Muted, fontSize = 13.sp, lineHeight = 19.sp, textAlign = if (center) TextAlign.Center else TextAlign.Start)
+}
+
+@Composable
+private fun Editor(initial: Provider, initialHosts: String, dismiss: () -> Unit, save: (Provider, String) -> Unit) {
+    var preferred by rememberSaveable { mutableStateOf(initial) }
+    var hosts by rememberSaveable { mutableStateOf(initialHosts) }
+    val parsed = runCatching { parseHosts(hosts) }.getOrNull()
+    AlertDialog(onDismissRequest = dismiss, title = { Text(tr(R.string.settings)) }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Note(tr(R.string.provider))
+            Provider.entries.forEach { item ->
+                Row(Modifier.fillMaxWidth().clickable { preferred = item }, verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(preferred == item, { preferred = item })
+                    Text(item.title)
+                }
+            }
+            Text(tr(R.string.smart), fontWeight = FontWeight.Bold)
+            Note(tr(R.string.privacy))
+            OutlinedTextField(hosts, { if (it.length <= 1100) hosts = it }, label = { Text(tr(R.string.hosts)) },
+                isError = parsed == null, minLines = 2, maxLines = 4,
+                supportingText = { Text(tr(if (parsed == null) R.string.bad else R.string.hint)) })
+        }
+    }, confirmButton = { Button({ save(preferred, parsed.orEmpty().joinToString(", ")) }, enabled = parsed != null) {
+        Text(tr(R.string.save))
+    } }, dismissButton = { TextButton(dismiss) { Text(tr(R.string.cancel)) } })
+}
