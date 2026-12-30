@@ -64,7 +64,7 @@
     <string name="wide_yes">Enable</string>
     <string name="wide_active">Extended mode · Other lookups also go to %1$s</string>
     <string name="wide_count">Other lookups · %1$d, fallback or failure · %2$d</string>
-    <string name="robin_count">Android API (Robin) · %1$d lookups</string>
+    <string name="robin_count">Android API (Robin) · Lookups: %1$d</string>
     <string name="robin_wait">No device requests yet. Reopen Gemini and send a message. Website checks do not count.</string>
     <string name="no_address"> · no address</string>
     <string name="target_count">Gemini site and API lookups from the device · %1$d</string>
