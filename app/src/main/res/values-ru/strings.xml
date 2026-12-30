@@ -69,4 +69,21 @@
     <string name="no_address"> · без адреса</string>
     <string name="target_count">Запросы устройства к сайту и API Gemini · %1$d</string>
     <string name="mobile_wait">Открой Gemini и вернись сюда. Подходящих запросов пока нет. Возможен кеш или другой домен.</string>
+    <string name="log_title">Журнал диагностики</string>
+    <string name="log_help">Записывает результаты DNS, названия ИИ-сервисов, смену сети и проверки сайтов до 10 минут. Журнал хранится на телефоне до удаления или замены. Автоматической отправки нет.</string>
+    <string name="log_names">Записывать и другие домены</string>
+    <string name="log_sensitive">В журнал попадут адреса посещённых сайтов и запросы других приложений. Проверь файл перед отправкой.</string>
+    <string name="log_replace">Новая запись заменит предыдущий журнал на телефоне. Проверь экспортированный файл перед отправкой.</string>
+    <string name="log_start">Начать запись</string>
+    <string name="log_stop">Завершить запись</string>
+    <string name="log_mark">Отметить сбой</string>
+    <string name="log_marked">Время сбоя отмечено в журнале.</string>
+    <string name="log_active">Идёт запись · до 10 минут</string>
+    <string name="log_mark_help">Повтори ошибку, вернись сюда и отметь сбой. Заверши запись, чтобы сохранить копию. UniDNS не видит ошибки внутри других приложений.</string>
+    <string name="log_save">Сохранить в TXT</string>
+    <string name="log_saved">Файл сохранён.</string>
+    <string name="log_error">Ошибка работы с журналом. Проверь свободное место и папку сохранения.</string>
+    <string name="log_clear">Удалить журнал</string>
+    <string name="log_delete_title">Удалить журнал из UniDNS?</string>
+    <string name="log_deleted">Журнал удалён. Сохранённые копии остались.</string>
 </resources>

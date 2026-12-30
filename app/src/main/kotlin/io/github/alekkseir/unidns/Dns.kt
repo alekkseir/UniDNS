@@ -11,7 +11,7 @@ val services = linkedMapOf(
     "Gemini" to "gemini.google.com"
 )
 
-private val smartSuffixes = services.values + listOf(
+internal val smartSuffixes = services.values + listOf(
     "openai.com", "oaistatic.com", "oaiusercontent.com", "anthropic.com", "claude.com"
 )
 
@@ -82,7 +82,7 @@ object Wire {
         require(r.header.id == q.header.id && r.header.getFlag(Flags.QR.toInt()))
         require(r.header.opcode == Opcode.QUERY && !r.header.getFlag(Flags.TC.toInt()))
         require(r.header.getCount(Section.QUESTION) == 1 && r.question == q.question)
-        require(r.rcode == Rcode.NOERROR || r.rcode == Rcode.NXDOMAIN)
+        if (r.rcode != Rcode.NOERROR && r.rcode != Rcode.NXDOMAIN) throw TransportError("dns_${Rcode.string(r.rcode)}")
         return r
     }
 
@@ -130,6 +130,7 @@ class Router(
     private val now: () -> Long = { System.nanoTime() / 1_000_000 }
 ) {
     val policy = policy.validated(smart.map { it.name }, mobile)
+    private val hosts = smart.map { it.name }
     private val selected = smart.filter { it.name == this.policy.host }
     private val gemini = selected.ifEmpty { smart }
     private val retryAt = ConcurrentHashMap<Pair<Group, String>, Long>()
@@ -145,9 +146,24 @@ class Router(
 
     // Health probes always validate the public rescue path. Keep cooldowns and switch
     // counters independent so a Gemini outage cannot sideline the ChatGPT resolver.
-    fun resolve(bytes: ByteArray, probe: Boolean = false): Answer? {
+    fun resolve(bytes: ByteArray, probe: Boolean = false): Answer? =
+        resolve(bytes, if (probe) "health" else "device")
+
+    // A manual check must neither consume nor change the live resolver cooldowns.
+    internal fun checkSite(bytes: ByteArray): Answer? =
+        Router(regular, smart, mobile, policy, now).resolve(bytes, "website")
+
+    private fun resolve(bytes: ByteArray, origin: String): Answer? {
+        val probe = origin == "health"
         val q = Wire.request(bytes)
         val route = if (probe) Group.PUBLIC else group(q.question.name.toString())
+        val trace = Diagnostics.lookup(q, origin, route, hosts)
+        return resolveQuery(bytes, q, route, probe, trace)
+    }
+
+    private fun resolveQuery(
+        bytes: ByteArray, q: Message, route: Group, probe: Boolean, trace: LookupTrace?
+    ): Answer? {
         val pool = when (route) {
             Group.GEMINI -> gemini
             Group.AI -> smart
@@ -155,15 +171,18 @@ class Router(
             Group.PUBLIC -> emptyList()
         }
         if (pool.isNotEmpty()) {
-            val result = attempt(pool, bytes, q, route, false)
+            val result = attempt(pool, bytes, q, route, false, trace)
             if (route == Group.AI || route == Group.GEMINI) smartFallback = result == null
             if (result != null) return result
+            trace?.log("", "fallback=public")
         }
-        return attempt(regular, bytes, q, Group.PUBLIC, probe)
+        return attempt(regular, bytes, q, Group.PUBLIC, probe, trace).also {
+            if (it == null) trace?.log("", "result=exhausted")
+        }
     }
 
     private fun attempt(
-        pool: List<Resolver>, bytes: ByteArray, q: Message, group: Group, probe: Boolean
+        pool: List<Resolver>, bytes: ByteArray, q: Message, group: Group, probe: Boolean, trace: LookupTrace?
     ): Answer? {
         val ai = group == Group.AI || group == Group.GEMINI
         val active = when (group) {
@@ -175,21 +194,35 @@ class Router(
         val time = now()
         val ready = pool.filter { (retryAt[group to it.name] ?: Long.MIN_VALUE) <= time }
         val choices = if (ready.isEmpty() && probe) pool else ready
+        if (trace != null) for (resolver in pool - choices.toSet()) {
+            val remaining = ((retryAt[group to resolver.name] ?: time) - time).coerceAtLeast(0)
+            trace.log(resolver.name, "skip=cooldown remaining_ms=$remaining")
+        }
         for (resolver in choices) {
             val key = group to resolver.name
             try {
+                trace?.log(resolver.name, "attempt=$group")
                 val data = resolver.exchange(bytes)
                 val response = Wire.valid(q, data)
                 if (probe) require(response.getSection(Section.ANSWER).any { it is ARecord })
-                if (ai && response.rcode == Rcode.NXDOMAIN) continue
+                if (ai && response.rcode == Rcode.NXDOMAIN) {
+                    trace?.log(resolver.name, "reject=NXDOMAIN")
+                    continue
+                }
                 // Some resolvers intentionally omit AAAA. Do not retry those over public DNS.
                 if (ai && q.question.type == Type.A &&
-                    response.getSection(Section.ANSWER).none { it is ARecord || it is CNAMERecord }) continue
+                    response.getSection(Section.ANSWER).none { it is ARecord || it is CNAMERecord }) {
+                    trace?.log(resolver.name, "reject=empty_A")
+                    continue
+                }
+                trace?.log(resolver.name, "answer=${Rcode.string(response.rcode)} " +
+                    "matching_records=${response.getSection(Section.ANSWER).count { it.type == q.question.type }}")
                 retryAt.remove(key)
                 val before = active.getAndSet(resolver.name)
                 if (before.isNotEmpty() && before != resolver.name) switches.incrementAndGet()
                 return Answer(resolver.name, data, group != Group.PUBLIC)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                trace?.log(resolver.name, "failure=${errorLabel(e)} cooldown_ms=30000")
                 retryAt[key] = now() + 30_000L
             }
         }

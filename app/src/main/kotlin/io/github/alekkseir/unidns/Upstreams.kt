@@ -35,6 +35,7 @@ class Upstreams(private val network: Network, preferred: Provider, hosts: List<S
         .callTimeout(2600, TimeUnit.MILLISECONDS)
         .build()
 
+    private val hostOrder = hosts.toList()
     val router = Router(
         Provider.entries.sortedBy { it != preferred }.map { provider ->
             val client = base.newBuilder().dns(object : Dns {
@@ -47,7 +48,7 @@ class Upstreams(private val network: Network, preferred: Provider, hosts: List<S
                 val request = Request.Builder().url("https://" + provider.host + "/dns-query")
                     .header("Accept", dnsType.toString()).post(data.toRequestBody(dnsType)).build()
                 client.newCall(request).execute().use { r ->
-                    require(r.code == 200)
+                    if (r.code != 200) throw TransportError("DoH_HTTP_${r.code}")
                     val body = requireNotNull(r.body)
                     require(body.contentType()?.subtype == "dns-message")
                     require(!body.source().request(65536))
@@ -59,21 +60,33 @@ class Upstreams(private val network: Network, preferred: Provider, hosts: List<S
     )
 
     private fun dot(host: String, data: ByteArray): ByteArray {
-        val ips = network.getAllByName(host).distinctBy { it.address.size }
-        var error: Exception? = null
+        val ips = try {
+            dotCandidates(network.getAllByName(host).toList())
+        } catch (e: Exception) {
+            throw TransportError("bootstrap", e)
+        }
+        if (ips.isEmpty()) throw TransportError("bootstrap_empty")
+        val failures = mutableListOf<String>()
         for (ip in ips) {
             try {
                 return dotAt(host, ip, data)
             } catch (e: java.io.IOException) {
-                error = e
+                val family = if (ip.address.size == 4) "v4" else "v6"
+                failures += "${family}_${errorLabel(e)}"
             }
         }
-        throw error ?: java.net.UnknownHostException(host)
+        throw TransportError(failures.joinToString("+"))
+    }
+
+    private inline fun <T> stage(name: String, block: () -> T): T = try {
+        block()
+    } catch (e: java.io.IOException) {
+        throw TransportError(name, e)
     }
 
     private fun dotAt(host: String, ip: InetAddress, data: ByteArray): ByteArray {
         network.socketFactory.createSocket().use { raw ->
-            raw.connect(InetSocketAddress(ip, 853), 1500)
+            stage("tcp853") { raw.connect(InetSocketAddress(ip, 853), 1500) }
             val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
             (factory.createSocket(raw, host, 853, true) as SSLSocket).use { tls ->
                 tls.soTimeout = 2000
@@ -81,22 +94,29 @@ class Upstreams(private val network: Network, preferred: Provider, hosts: List<S
                     endpointIdentificationAlgorithm = "HTTPS"
                     serverNames = listOf(SNIHostName(host))
                 }
-                tls.startHandshake()
-                DataOutputStream(tls.outputStream).apply {
-                    writeShort(data.size)
-                    write(data)
-                    flush()
+                stage("tls") { tls.startHandshake() }
+                return stage("dot_io") {
+                    DataOutputStream(tls.outputStream).apply {
+                        writeShort(data.size)
+                        write(data)
+                        flush()
+                    }
+                    val input = DataInputStream(tls.inputStream)
+                    ByteArray(input.readUnsignedShort()).also { input.readFully(it) }
                 }
-                val input = DataInputStream(tls.inputStream)
-                return ByteArray(input.readUnsignedShort()).also { input.readFully(it) }
             }
         }
     }
 
     // Only on explicit request. No cookies, credentials, response body or redirect chains.
     fun check(host: String): SiteCheck {
-        val result = router.resolve(Wire.query(host)) ?: return SiteCheck("", false)
-        val code = runCatching { httpCode(host, result) }.getOrNull()
+        val result = router.checkSite(Wire.query(host)) ?: return SiteCheck("", false)
+        val start = System.nanoTime()
+        val response = runCatching { httpCode(host, result) }
+        val code = response.getOrNull()
+        val outcome = code?.let { "http=$it" } ?: "failure=${errorLabel(response.exceptionOrNull()!!)}"
+        Diagnostics.event("HTTPS target=${targetLabel(host, false)} resolver=${resolverLabel(result.source, hostOrder)} " +
+            "elapsed_ms=${(System.nanoTime() - start) / 1_000_000} $outcome")
         return SiteCheck(result.source, result.smart, code)
     }
 
@@ -125,4 +145,13 @@ class Upstreams(private val network: Network, preferred: Provider, hosts: List<S
         base.dispatcher.cancelAll()
         base.connectionPool.evictAll()
     }
+}
+
+
+// Keep the two-attempt limit. When no other family is available a second
+// address of the same family is preferable to skipping straight to fallback.
+internal fun dotCandidates(addresses: List<InetAddress>): List<InetAddress> {
+    val unique = addresses.distinct()
+    val families = unique.distinctBy { it.address.size }
+    return if (families.size > 1) families else unique.take(2)
 }

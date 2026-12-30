@@ -69,4 +69,21 @@
     <string name="no_address"> · no address</string>
     <string name="target_count">Gemini site and API lookups from the device · %1$d</string>
     <string name="mobile_wait">Open Gemini and come back. No matching DNS lookup observed yet. Cached connections or other domains can skip these rules.</string>
+    <string name="log_title">Diagnostic log</string>
+    <string name="log_help">Record DNS results, AI service names, network changes and website checks for up to 10 minutes. Stored on this phone until cleared or replaced. Nothing is sent automatically.</string>
+    <string name="log_names">Include other domain names</string>
+    <string name="log_sensitive">This may reveal sites you visit and activity in other apps. Review the file before sharing.</string>
+    <string name="log_replace">A new recording replaces the previous local log. Review exported files before sharing.</string>
+    <string name="log_start">Start recording</string>
+    <string name="log_stop">Stop recording</string>
+    <string name="log_mark">Mark a problem</string>
+    <string name="log_marked">Problem marked in the log.</string>
+    <string name="log_active">Recording · up to 10 minutes</string>
+    <string name="log_mark_help">Reproduce the problem, return here and mark it. Stop recording to save a copy. UniDNS cannot read errors inside other apps.</string>
+    <string name="log_save">Save as TXT</string>
+    <string name="log_saved">File saved.</string>
+    <string name="log_error">Log operation failed. Check free space and the save location.</string>
+    <string name="log_clear">Delete local log</string>
+    <string name="log_delete_title">Delete the log inside UniDNS?</string>
+    <string name="log_deleted">Local log deleted. Exported copies are unchanged.</string>
 </resources>

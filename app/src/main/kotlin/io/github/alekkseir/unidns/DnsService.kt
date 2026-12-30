@@ -31,9 +31,19 @@ fun Context.geminiPolicy() = GeminiPolicy(
     prefs.getString("geminiHost", "").orEmpty(), prefs.getBoolean("geminiExtended", false)
 )
 
+internal fun Context.logConfig(): String {
+    val hosts = parseHosts(prefs.getString("hosts", "").orEmpty())
+    val mobile = prefs.getBoolean("mobile", false)
+    val policy = geminiPolicy().validated(hosts, mobile)
+    val order = hosts.joinToString(",") { resolverLabel(it, hosts) }.ifEmpty { "none" }
+    val provider = Provider.entries.firstOrNull { it.name == prefs.getString("provider", "") } ?: Provider.CLOUDFLARE
+    return "public=${provider.title} smart=$order mobile=$mobile " +
+        "pin=${resolverLabel(policy.host, hosts)} extended=${policy.extended}"
+}
+
 enum class Phase { OFF, WAITING, CHECKING, ACTIVE, FALLBACK, ERROR, PRIVATE }
 data class Status(
-    val phase: Phase = Phase.OFF, val dns: String = "", val smart: String = "",
+    val phase: Phase = Phase.OFF, val transport: String = "none", val dns: String = "", val smart: String = "",
     val queries: Int = 0, val switches: Int = 0, val checking: Boolean = false,
     val mobileQueries: Int = 0, val extendedQueries: Int = 0, val extendedFallbacks: Int = 0,
     val robin: RobinStatus = RobinStatus(),
@@ -82,7 +92,10 @@ class DnsService : VpnService() {
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(n: Network) = change { networks.available(n) }
-        override fun onLost(n: Network) = change { networks.lost(n) }
+        override fun onLost(n: Network) = change {
+            if (n == network) Diagnostics.event("NETWORK lost")
+            networks.lost(n)
+        }
         override fun onBlockedStatusChanged(n: Network, blocked: Boolean) = change { networks.blocked(n, blocked) }
         override fun onCapabilitiesChanged(n: Network, caps: NetworkCapabilities) = change {
             networks.capabilities(n,
@@ -110,6 +123,7 @@ class DnsService : VpnService() {
     private fun update(next: Status) {
         val old = status.value.phase
         status.value = next
+        if (old != next.phase) Diagnostics.event("VPN phase=${next.phase} transport=${next.transport}")
         if (old != next.phase && registered) notifications.notify(1, notification())
     }
 
@@ -120,6 +134,7 @@ class DnsService : VpnService() {
         }
         if (registered) {
             if (intent?.action == RELOAD) {
+                Diagnostics.event("VPN reload")
                 reset()
                 selectNetwork()
             }
@@ -132,6 +147,7 @@ class DnsService : VpnService() {
             return START_NOT_STICKY
         }
         try {
+            Diagnostics.event("VPN start")
             check(prepare(this) == null)
             if (Build.VERSION.SDK_INT >= 29) check(!isLockdownEnabled)
             notifications.createNotificationChannel(NotificationChannel("dns", "UniDNS", NotificationManager.IMPORTANCE_LOW))
@@ -143,7 +159,8 @@ class DnsService : VpnService() {
             cm.registerNetworkCallback(request, callback, main)
             registered = true
             selectNetwork()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Diagnostics.event("VPN start_failure=${errorLabel(e)}")
             finishService(Phase.ERROR)
             return START_NOT_STICKY
         }
@@ -165,7 +182,9 @@ class DnsService : VpnService() {
         val u = Upstreams(next, preferred, parseHosts(prefs.getString("hosts", "")!!),
             prefs.getBoolean("mobile", false), geminiPolicy())
         session = u
-        update(Status(Phase.CHECKING))
+        val transport = if (networks.isCellular(next)) "cellular" else "non_cellular"
+        Diagnostics.event("NETWORK selected=$transport ${logConfig()}")
+        update(Status(Phase.CHECKING, transport))
         health = scope.launch {
             while (isActive && session === u) {
                 val healthy = withContext(Dispatchers.IO) {
@@ -174,7 +193,7 @@ class DnsService : VpnService() {
                 if (!healthy) {
                     closeTunnel()
                     diagnostics?.cancel()
-                    update(Status(Phase.FALLBACK))
+                    update(Status(Phase.FALLBACK, transport))
                 } else {
                     if (tunnel == null) {
                         try {
@@ -182,6 +201,7 @@ class DnsService : VpnService() {
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (e: Exception) {
+                            Diagnostics.event("VPN attach_failure=${errorLabel(e)}")
                             Log.w("UniDNS", "Interface setup failed", e)
                             if (session === u) retryInterface()
                             return@launch
@@ -251,11 +271,16 @@ class DnsService : VpnService() {
                     val size = input.read(buf)
                     if (size < 0) break
                     val packet = Packet.read(buf, size) ?: continue
-                    if (!capacity.tryAcquire()) continue
+                    if (!capacity.tryAcquire()) {
+                        Diagnostics.event("TUN drop=busy")
+                        continue
+                    }
                     scope.launch(Dispatchers.IO) {
                         try {
                             val q = Wire.request(packet.query)
-                            val result = u.router.resolve(packet.query)?.takeIf { it.data.size <= Packet.MTU - 28 }
+                            val answer = u.router.resolve(packet.query)
+                            val result = answer?.takeIf { it.data.size <= Packet.MTU - 28 }
+                            if (answer != null && result == null) Diagnostics.event("TUN drop=oversized_reply")
                             if (tunnel !== fd) return@launch
                             if (result == null) urgent.trySend(Unit)
                             val bytes = result?.data ?: Wire.failure(q)
@@ -279,15 +304,15 @@ class DnsService : VpnService() {
                                     report(u)
                                 }
                             }
-                        } catch (_: Exception) {
-                            // Drop malformed packets and responses to a retired interface.
+                        } catch (e: Exception) {
+                            if (tunnel === fd && isActive) Diagnostics.event("TUN packet_failure=${errorLabel(e)}")
                         } finally {
                             capacity.release()
                         }
                     }
                 }
-            } catch (_: Exception) {
-                // Closing the descriptor interrupts the blocking read.
+            } catch (e: Exception) {
+                if (tunnel === fd) Diagnostics.event("TUN reader_failure=${errorLabel(e)}")
             } finally {
                 main.post { if (fd === tunnel && registered) retryInterface() }
             }
@@ -347,13 +372,17 @@ class DnsService : VpnService() {
     }
 
     private fun finishService(phase: Phase = Phase.OFF) {
+        Diagnostics.event("VPN end=$phase")
         detach()
         status.value = Status(phase)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
-    override fun onRevoke() { main.post { if (registered) finishService() } }
+    override fun onRevoke() {
+        Diagnostics.event("VPN revoked")
+        main.post { if (registered) finishService() }
+    }
 
     override fun onDestroy() {
         if (registered) {

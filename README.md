@@ -1,6 +1,6 @@
 # UniDNS
 
-**Automatic DNS failover for Android 9 and later** · 0.1.4-alpha · English / Russian
+**Automatic DNS failover for Android 9 and later** · 0.1.5-alpha · English / Russian
 
 UniDNS keeps a backup DNS resolver ready on Wi-Fi and mobile data. If a resolver stops answering, the app tries another provider. If both public resolvers fail, it closes the local VPN interface so Android can use the network’s own DNS while UniDNS checks for recovery.
 
@@ -88,9 +88,37 @@ The extended counter includes requests from unrelated apps. UniDNS never attribu
 
 Each website has its own DNS result. **Check** makes an unauthenticated HTTPS HEAD request to the three public sites through the selected resolver path. HTTP 200–399 means a response or redirect. HTTP 403, 405 or 429 can reflect site policy, unsupported HEAD requests or rate limits. No response can indicate a DNS, network or TLS error. These checks do not log in, send prompts, verify account eligibility or trigger a switch based on HTTP status.
 
+Since 0.1.5, each manual website check has separate resolver state. A failed website check cannot put a live app resolver on cooldown or change its fallback warning. When a DoT provider has multiple addresses, UniDNS tries up to two, preferring different address families when available. It verifies the configured hostname on each attempt.
+
+## Capture a diagnostic log
+
+Recording is off by default. To investigate a connection problem, start with the same network and provider that showed the problem.
+
+1. Scroll to **Diagnostic log**. Leave **Include other domain names** off for a redacted report. Enable it for one capture only if you need to identify an unknown DNS name. This may expose unrelated browsing and background app activity.
+2. Tap **Start recording**. You can start before connecting to include the VPN startup, network selection and first DNS check. A new recording replaces the previous local log.
+3. Reproduce the problem once. Return to UniDNS and tap **Mark a problem**. The marker records the time you tapped it. If a separate app displays an error such as Gemini 1060, note the code separately. Optionally run **Check** to compare the three websites.
+4. Tap **Stop recording** and **Save as TXT**. Choose a destination with the Android document picker. Review the file before sharing it. **Delete local log** clears the copy inside UniDNS. Exported copies remain in the destination you chose.
+
+Recording stops after ten minutes or when the process exits. It can span VPN stops and network changes. UniDNS keeps up to two 256 KiB segments in private, backup-excluded storage. Earlier lines can roll off. After a crash, reopen the app and export the previous log before starting another recording. Recent queued events may be missing. A busy writer reports dropped events.
+
+### Reading a log
+
+Lines carry UTC timestamps. Follow a single lookup by its local id. The elapsed time is cumulative for that lookup. A failure followed by many cooldown skips may reflect just one failed connection.
+
+| Field or event | Meaning |
+| --- | --- |
+| `origin=device`, `health`, `website` | DNS handled for the device, an automatic check of public DNS or a manual site check |
+| `group`, `target`, `type` | Selected rule, service label and DNS record type, including A and AAAA |
+| `attempt`, `failure`, `skip=cooldown` | A resolver attempt, a failed exchange or a temporary skip. DoT failures can identify bootstrap, TCP port 853, TLS or DNS I/O. |
+| `fallback=public`, `answer`, `matching_records`, `result=exhausted` | Switch to ordinary DNS, validated DNS reply, count of records of the requested type or exhaustion of all choices |
+| `NETWORK`, `VPN`, `TUN` | Network selection or loss, service state and virtual interface errors |
+| `HTTPS`, `MARK` | Manual website check or user marker |
+
+By default, the log keeps the known AI domain group or exact configured mobile API label and replaces unrelated domains with `other`. Built-in resolver names are visible. Custom resolvers use their position in the list. The report excludes answer IPs, raw DNS packets, exception text and HTTPS content. The optional domain setting can reveal sensitive names. UniDNS cannot read other apps’ traffic, private error messages, prompts or account status. It never uploads a report automatically.
+
 ## Privacy and alpha limitations
 
-- Language, DNS preference and optional hostnames stay in local app preferences. The app keeps counters in memory and has no analytics or query history.
+- Language, DNS preference and optional hostnames stay in local app preferences. Counters stay in memory. There is no analytics service. The optional diagnostic log is described above.
 - The active DNS provider can see queried names. Android’s underlying network resolves the names of custom DoT servers. The health check sends a lookup for `example.com`. Manual checks contact the three sites.
 - The local virtual interface accepts IPv4 UDP DNS on port 53, including AAAA queries. IPv6 application traffic stays on the underlying network. TCP DNS, fragmented packets and oversized replies are outside the alpha scope.
 - Apps with built-in DNS, cached answers, captive portals, enterprise domains and strict Android Private DNS may behave differently. If connectivity breaks, stop UniDNS and check Android’s Private DNS setting.
@@ -104,10 +132,13 @@ Use JDK 17, Android SDK Platform 35 and Build Tools 35.0.0. Point `ANDROID_HOME`
 ./gradlew testDebugUnitTest lintDebug assembleDebug
 ```
 
+For a separate **UniDNS Logs** test installation, run `./gradlew -PparallelInstall assembleDebug`. It uses the application ID suffix `.diagnostics` and separate settings. Stop the original VPN before connecting with the test installation.
+
 On Windows use `gradlew.bat testDebugUnitTest lintDebug assembleDebug`. The APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Unit tests exercise DNS response validation, resolver failover, Smart DNS isolation, hostname input and packet handling without contacting external services.
 
 ### Device smoke test
 
+- Record a failed connection, mark it, stop, export, reopen the TXT and verify redaction. Clear the local log and confirm the exported copy remains.
 - Switch EN → RU → EN while connected. Confirm the notification and screen change without dropping the VPN.
 - Browse ordinary sites, then switch from Wi-Fi to mobile data and back. Check the resolver and query count.
 - Use an unreachable test DoT host for the AI list. Ordinary sites should keep working. Clear the host after testing.

@@ -16,6 +16,9 @@ import android.os.Bundle
 import androidx.core.content.edit
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import kotlinx.coroutines.launch
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -75,7 +78,10 @@ fun Phase.title() = when (this) {
 class MainActivity : ComponentActivity() {
     private var denied by mutableStateOf(false)
     private val vpn = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (it.resultCode == Activity.RESULT_OK) startDns() else denied = true
+        if (it.resultCode == Activity.RESULT_OK) startDns() else {
+            Diagnostics.event("VPN consent_denied")
+            denied = true
+        }
     }
     private val notify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { prepareDns() }
     private fun service(action: String? = null) = Intent(this, DnsService::class.java).setAction(action)
@@ -108,6 +114,7 @@ class MainActivity : ComponentActivity() {
                 if (state.running) startService(service(DnsService.RELOAD))
             }
             CompositionLocalProvider(
+                LocalActivityResultRegistryOwner provides this@MainActivity,
                 LocalStrings provides ctx.resources,
                 LocalContext provides ctx,
                 LocalConfiguration provides ctx.resources.configuration
@@ -296,6 +303,7 @@ private fun Dashboard(
             HorizontalDivider(color = Muted.copy(.2f))
             Note(tr(R.string.diagnostics))
         }
+        LogPanel(state)
         PreviousExit()
         Note("UniDNS  ·  " + BuildConfig.VERSION_NAME, true)
     }
@@ -359,7 +367,7 @@ private fun Editor(initial: Provider, initialHosts: String, initialMobile: Boole
                 isError = parsed == null, minLines = 2, maxLines = 4,
                 supportingText = { Text(tr(if (parsed == null) R.string.bad else R.string.hint)) })
             Note(tr(R.string.presets))
-            listOf("dns.geohide.ru", "dns.malw.link", "dns.dns-ai.ru", "d.webshiftvpn.ru").forEach { host ->
+            presets.forEach { host ->
                 val selected = parsed?.contains(host) == true
                 FilterChip(selected = selected, enabled = parsed != null && (selected || parsed.size < 4),
                     onClick = {
@@ -379,6 +387,95 @@ private fun Editor(initial: Provider, initialHosts: String, initialMobile: Boole
     }, confirmButton = { Button({ save(preferred, parsed.orEmpty().joinToString(", "), mobile && !parsed.isNullOrEmpty()) }, enabled = parsed != null) {
         Text(tr(R.string.save))
     } }, dismissButton = { TextButton(dismiss) { Text(tr(R.string.cancel)) } })
+}
+
+@Composable
+private fun LogPanel(state: Status) {
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    val recording by Diagnostics.recording.collectAsStateWithLifecycle()
+    val failed by Diagnostics.failed.collectAsStateWithLifecycle()
+    var names by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var available by remember { mutableStateOf(false) }
+    var feedback by remember { mutableIntStateOf(0) }
+    var deleting by remember { mutableStateOf(false) }
+    LaunchedEffect(recording) {
+        available = recording || runCatching { Diagnostics.hasLog(context.noBackupFilesDir) }
+            .onFailure { feedback = R.string.log_error }.getOrDefault(false)
+    }
+
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            feedback = runCatching {
+                val text = Diagnostics.snapshot(context.noBackupFilesDir)
+                check(text.isNotEmpty())
+                withContext(Dispatchers.IO) {
+                    checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use {
+                        it.write(text)
+                    }
+                }
+                R.string.log_saved
+            }.getOrDefault(R.string.log_error)
+            busy = false
+        }
+    }
+
+    Block {
+        Text(tr(R.string.log_title), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+        if (recording) {
+            Text(tr(R.string.log_active), color = Mint)
+            Note(tr(R.string.log_mark_help))
+            OutlinedButton({
+                Diagnostics.event("MARK user_reported_failure phase=${state.phase} queries=${state.queries} robin=${state.robin.count}")
+                feedback = R.string.log_marked
+            }, Modifier.fillMaxWidth()) { Text(tr(R.string.log_mark)) }
+            Button({ Diagnostics.stop(); feedback = 0 }, Modifier.fillMaxWidth()) { Text(tr(R.string.log_stop)) }
+        } else {
+            Note(tr(R.string.log_help))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val label = tr(R.string.log_names)
+                Text(label, Modifier.weight(1f), fontSize = 14.sp)
+                Switch(names, { names = it }, modifier = Modifier.semantics { contentDescription = label })
+            }
+            if (names) Text(tr(R.string.log_sensitive), color = Peach, fontSize = 13.sp)
+            if (available) Note(tr(R.string.log_replace))
+            Button({
+                feedback = 0
+                val header = "UniDNS=${BuildConfig.VERSION_NAME} sdk=${Build.VERSION.SDK_INT} " +
+                    "phase=${state.phase} transport=${state.transport} ${context.logConfig()}"
+                Diagnostics.start(context.noBackupFilesDir, names, header)
+                names = false
+            }, Modifier.fillMaxWidth(), enabled = !busy) { Text(tr(R.string.log_start)) }
+            if (available) {
+                OutlinedButton({
+                    feedback = 0
+                    runCatching { save.launch("UniDNS-${System.currentTimeMillis()}.txt") }
+                        .onFailure { feedback = R.string.log_error }
+                }, Modifier.fillMaxWidth(), enabled = !busy) { Text(tr(R.string.log_save)) }
+                TextButton({ deleting = true }, enabled = !busy) { Text(tr(R.string.log_clear), color = Peach) }
+            }
+        }
+        if (failed || feedback == R.string.log_error) Text(tr(R.string.log_error), color = Peach)
+        else if (feedback != 0) Note(tr(feedback))
+    }
+    if (deleting) AlertDialog(
+        onDismissRequest = { deleting = false },
+        title = { Text(tr(R.string.log_delete_title)) },
+        confirmButton = { TextButton({
+            deleting = false
+            busy = true
+            scope.launch {
+                runCatching { Diagnostics.clear(context.noBackupFilesDir) }
+                    .onSuccess { available = false; feedback = R.string.log_deleted }
+                    .onFailure { feedback = R.string.log_error }
+                busy = false
+            }
+        }) { Text(tr(R.string.log_clear)) } },
+        dismissButton = { TextButton({ deleting = false }) { Text(tr(R.string.cancel)) } }
+    )
 }
 
 @Composable
