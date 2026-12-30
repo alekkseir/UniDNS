@@ -35,6 +35,7 @@ class Upstreams(private val network: Network, preferred: Provider, hosts: List<S
         .callTimeout(2600, TimeUnit.MILLISECONDS)
         .build()
 
+    private val dot = DotClient(network)
     private val hostOrder = hosts.toList()
     val router = Router(
         Provider.entries.sortedBy { it != preferred }.map { provider ->
@@ -56,10 +57,50 @@ class Upstreams(private val network: Network, preferred: Provider, hosts: List<S
                 }
             }
         },
-        hosts.map { host -> Resolver(host) { dot(host, it) } }, mobile, policy
+        hosts.map { host -> Resolver(host) { dot.exchange(host, it) } }, mobile, policy
     )
 
-    private fun dot(host: String, data: ByteArray): ByteArray {
+    // Only on explicit request. No cookies, credentials, response body or redirect chains.
+    fun check(host: String): SiteCheck {
+        val result = router.checkSite(Wire.query(host)) ?: return SiteCheck("", false)
+        val start = System.nanoTime()
+        val response = runCatching { httpCode(host, result) }
+        val code = response.getOrNull()
+        val outcome = code?.let { "http=$it" } ?: "failure=${errorLabel(response.exceptionOrNull()!!)}"
+        Diagnostics.event("HTTPS target=${targetLabel(host, false)} resolver=${resolverLabel(result.source, hostOrder)} " +
+            "elapsed_ms=${(System.nanoTime() - start) / 1_000_000} $outcome")
+        return SiteCheck(result.source, result.smart, code)
+    }
+
+    private fun httpCode(host: String, result: Answer): Int {
+        val addresses = Message(result.data).getSection(Section.ANSWER)
+            .filterIsInstance<ARecord>().map { it.address }.filterNot {
+                it.isAnyLocalAddress || it.isLoopbackAddress || it.isLinkLocalAddress ||
+                    it.isSiteLocalAddress || it.isMulticastAddress
+            }
+        require(addresses.isNotEmpty())
+        val client = base.newBuilder().connectionPool(ConnectionPool()).dns(object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                require(hostname == host)
+                return addresses
+            }
+        }).callTimeout(5, TimeUnit.SECONDS).build()
+        return try {
+            val request = Request.Builder().url("https://$host/").head().build()
+            client.newCall(request).execute().use { it.code }
+        } finally {
+            client.connectionPool.evictAll()
+        }
+    }
+
+    fun close() {
+        base.dispatcher.cancelAll()
+        base.connectionPool.evictAll()
+    }
+}
+
+internal class DotClient(private val network: Network) {
+    fun exchange(host: String, data: ByteArray): ByteArray {
         val ips = try {
             dotCandidates(network.getAllByName(host).toList())
         } catch (e: Exception) {
@@ -107,46 +148,7 @@ class Upstreams(private val network: Network, preferred: Provider, hosts: List<S
             }
         }
     }
-
-    // Only on explicit request. No cookies, credentials, response body or redirect chains.
-    fun check(host: String): SiteCheck {
-        val result = router.checkSite(Wire.query(host)) ?: return SiteCheck("", false)
-        val start = System.nanoTime()
-        val response = runCatching { httpCode(host, result) }
-        val code = response.getOrNull()
-        val outcome = code?.let { "http=$it" } ?: "failure=${errorLabel(response.exceptionOrNull()!!)}"
-        Diagnostics.event("HTTPS target=${targetLabel(host, false)} resolver=${resolverLabel(result.source, hostOrder)} " +
-            "elapsed_ms=${(System.nanoTime() - start) / 1_000_000} $outcome")
-        return SiteCheck(result.source, result.smart, code)
-    }
-
-    private fun httpCode(host: String, result: Answer): Int {
-        val addresses = Message(result.data).getSection(Section.ANSWER)
-            .filterIsInstance<ARecord>().map { it.address }.filterNot {
-                it.isAnyLocalAddress || it.isLoopbackAddress || it.isLinkLocalAddress ||
-                    it.isSiteLocalAddress || it.isMulticastAddress
-            }
-        require(addresses.isNotEmpty())
-        val client = base.newBuilder().connectionPool(ConnectionPool()).dns(object : Dns {
-            override fun lookup(hostname: String): List<InetAddress> {
-                require(hostname == host)
-                return addresses
-            }
-        }).callTimeout(5, TimeUnit.SECONDS).build()
-        return try {
-            val request = Request.Builder().url("https://$host/").head().build()
-            client.newCall(request).execute().use { it.code }
-        } finally {
-            client.connectionPool.evictAll()
-        }
-    }
-
-    fun close() {
-        base.dispatcher.cancelAll()
-        base.connectionPool.evictAll()
-    }
 }
-
 
 // Keep the two-attempt limit. When no other family is available a second
 // address of the same family is preferable to skipping straight to fallback.

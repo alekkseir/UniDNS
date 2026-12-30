@@ -54,10 +54,16 @@ internal fun groupFor(name: String, mobile: Boolean, extended: Boolean): Group {
     }
 }
 
+internal const val MAX_HOSTS = 8
+internal val presets = listOf(
+    "dns.geohide.ru", "dns.malw.link", "dns.dns-ai.ru", "d.webshiftvpn.ru",
+    "free.pereval.top", "dns.magicdns.ru"
+)
+
 fun parseHosts(input: String): List<String> {
     val label = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
     return input.lowercase().split(Regex("[\\s,]+")).filter(String::isNotEmpty).distinct().also { hosts ->
-        require(hosts.size <= 4 && hosts.all {
+        require(hosts.size <= MAX_HOSTS && hosts.all {
             it.length <= 253 && '.' in it && it.split('.').all(label::matches) &&
                 it.substringAfterLast('.').any(Char::isLetter)
         })
@@ -148,6 +154,31 @@ class Router(
     // counters independent so a Gemini outage cannot sideline the ChatGPT resolver.
     fun resolve(bytes: ByteArray, probe: Boolean = false): Answer? =
         resolve(bytes, if (probe) "health" else "device")
+
+    // A user-requested test of each saved provider. A pinned Gemini target
+    // stays on that provider. Never fall back or touch live routing state.
+    internal fun testPlan(): Map<Resolver, Map<String, String>> = smart.associateWith { resolver ->
+        services.filterKeys { it != "Gemini" || resolver in gemini }.mapValues { (service, site) ->
+            if (service == "Gemini" && mobile) ROBIN_HOST else site
+        }
+    }
+
+    internal fun testAddress(resolver: Resolver, name: String): Boolean {
+        require(resolver in smart)
+        val query = Wire.query(name)
+        val q = Wire.request(query)
+        val trace = Diagnostics.lookup(q, "resolver_test", group(name), hosts)
+        trace?.log(resolver.name, "attempt=DoT")
+        return try {
+            val reply = Wire.valid(q, resolver.exchange(query))
+            val count = reply.getSection(Section.ANSWER).count { it is ARecord }
+            trace?.log(resolver.name, "answer=${Rcode.string(reply.rcode)} matching_records=$count")
+            usableAddress(reply)
+        } catch (e: Exception) {
+            trace?.log(resolver.name, "failure=${errorLabel(e)}")
+            false
+        }
+    }
 
     // A manual check must neither consume nor change the live resolver cooldowns.
     internal fun checkSite(bytes: ByteArray): Answer? =

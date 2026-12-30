@@ -131,7 +131,9 @@ class MainActivity : ComponentActivity() {
                         }, toggle = {
                             denied = false
                             if (state.running) startService(service(DnsService.STOP)) else consent = true
-                        }, edit = { editor = true }, check = { startService(service(DnsService.CHECK)) })
+                        }, edit = { editor = true },
+                            check = { startService(service(DnsService.CHECK)) },
+                            test = { startService(service(DnsService.TEST)) })
                     }
                     if (consent) AlertDialog(
                         onDismissRequest = { consent = false },
@@ -151,7 +153,7 @@ class MainActivity : ComponentActivity() {
                         persistPolicy(it)
                         routing = false
                     }
-                    if (editor) Editor(primary, hosts, mobile, { editor = false }) { p, h, m ->
+                    if (editor) Editor(primary, hosts, mobile, gemini.host, { editor = false }) { p, h, m ->
                         mobile = m
                         primary = p
                         hosts = h
@@ -173,7 +175,7 @@ class MainActivity : ComponentActivity() {
 private fun Dashboard(
     state: Status, lang: String, primary: Provider, hosts: String, mobile: Boolean, denied: Boolean,
     gemini: GeminiPolicy, chooseGemini: () -> Unit,
-    change: (String) -> Unit, toggle: () -> Unit, edit: () -> Unit, check: () -> Unit
+    change: (String) -> Unit, toggle: () -> Unit, edit: () -> Unit, check: () -> Unit, test: () -> Unit
 ) {
     val live = state.phase == Phase.ACTIVE
     val color = when (state.phase) {
@@ -250,6 +252,22 @@ private fun Dashboard(
                 }
                 else -> {
                     Note(hosts)
+                    if (live) {
+                        Note(tr(R.string.test_hint))
+                        OutlinedButton(test, enabled = !state.checking && !state.testing) {
+                            Text(tr(if (state.testing) R.string.checking else R.string.test_resolvers))
+                        }
+                        state.tests.forEach { (host, targets) ->
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(host, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                val hits = targets.filterValues { it }.keys
+                                val misses = targets.keys - hits
+                                if (hits.isNotEmpty()) Note(tr(R.string.test_hits, hits.joinToString()))
+                                if (misses.isNotEmpty()) Text(tr(R.string.test_misses, misses.joinToString()),
+                                    fontSize = 13.sp, color = Peach)
+                            }
+                        }
+                    }
                     if (live && state.smartFallback) Text(tr(R.string.smart_failed), color = Peach)
                 }
             }
@@ -279,7 +297,7 @@ private fun Dashboard(
         Block {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(tr(R.string.services), Modifier.weight(1f), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-                TextButton(check, enabled = live && !state.checking) { Text(tr(R.string.check)) }
+                TextButton(check, enabled = live && !state.checking && !state.testing) { Text(tr(R.string.check)) }
             }
             services.keys.forEach { name ->
                 val result = state.codes[name]
@@ -346,14 +364,112 @@ private fun route(source: String, smart: Boolean, configured: Boolean) = tr(when
 }, source)
 
 @Composable
-private fun Editor(initial: Provider, initialHosts: String, initialMobile: Boolean,
+private fun AddDnsDialog(saved: List<String>, dismiss: () -> Unit, append: (String) -> Unit) {
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var input by rememberSaveable { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<DnsIssue?>(null) }
+    val host = customHostname(input)
+    val issue = if (input.isBlank()) null else inputIssue(host, saved) ?: problem
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text(tr(R.string.add_custom)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Note(tr(R.string.custom_info))
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it; problem = null },
+                    enabled = !busy, singleLine = true,
+                    label = { Text(tr(R.string.custom_host)) },
+                    placeholder = { Text("dns.example.org") },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri,
+                        autoCorrectEnabled = false
+                    ),
+                    isError = issue != null
+                )
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (issue != null) Text(tr(when (issue) {
+                    DnsIssue.FORMAT -> R.string.bad
+                    DnsIssue.DUPLICATE -> R.string.duplicate
+                    DnsIssue.FULL -> R.string.queue_full
+                    DnsIssue.NETWORK -> R.string.custom_network
+                    DnsIssue.TLS -> R.string.custom_tls
+                    DnsIssue.TIMEOUT -> R.string.custom_timeout
+                    DnsIssue.CONNECTION -> R.string.custom_failed
+                    DnsIssue.REPLY -> R.string.custom_reply
+                }), color = Peach, fontSize = 14.sp)
+            }
+        },
+        confirmButton = {
+            Button(enabled = !busy && inputIssue(host, saved) == null, onClick = {
+                val candidate = host ?: return@Button
+                busy = true
+                problem = null
+                scope.launch {
+                    val error = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val cm = context.getSystemService(android.net.ConnectivityManager::class.java)
+                            checkCustomDns(cm, DnsService.status.value.underlying, candidate)
+                        }.getOrDefault(DnsIssue.CONNECTION)
+                    }
+                    Diagnostics.event("CUSTOM_DNS result=${error?.name ?: "ok"}")
+                    busy = false
+                    if (error == null) append(candidate) else problem = error
+                }
+            }) { Text(tr(if (busy) R.string.checking else R.string.check_add)) }
+        },
+        dismissButton = { TextButton(dismiss) { Text(tr(R.string.cancel)) } }
+    )
+}
+
+@Composable
+private fun Editor(initial: Provider, initialHosts: String, initialMobile: Boolean, pinned: String,
                    dismiss: () -> Unit, save: (Provider, String, Boolean) -> Unit) {
     var mobile by rememberSaveable { mutableStateOf(initialMobile) }
     var preferred by rememberSaveable { mutableStateOf(initial) }
     var hosts by rememberSaveable { mutableStateOf(initialHosts) }
-    val parsed = runCatching { parseHosts(hosts) }.getOrNull()
+    val parsed = remember(hosts) { parseHosts(hosts) }
+    var adding by rememberSaveable { mutableStateOf(false) }
+    var added by rememberSaveable { mutableStateOf(false) }
+    var removing by rememberSaveable { mutableStateOf<String?>(null) }
+    val scroll = rememberScrollState()
+    val pending = removing
+    if (pending != null) {
+        AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text(tr(R.string.remove_title)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(pending, fontWeight = FontWeight.SemiBold)
+                    Note(tr(if (pending in presets) R.string.remove_preset else R.string.remove_custom))
+                    if (pending == pinned) Text(tr(R.string.remove_pinned), color = Peach)
+                    if (parsed.size == 1) Text(tr(R.string.remove_last), color = Peach)
+                }
+            },
+            confirmButton = { TextButton({
+                hosts = (parsed - pending).joinToString(", ")
+                removing = null
+                added = false
+            }) { Text(tr(R.string.remove_confirm), color = Peach) } },
+            dismissButton = { TextButton({ removing = null }) { Text(tr(R.string.cancel)) } }
+        )
+        return
+    }
+    if (adding) {
+        AddDnsDialog(parsed, { adding = false }) { host ->
+            if (inputIssue(host, parsed) == null) {
+                hosts = (parsed + host).joinToString(", ")
+                added = true
+            }
+            adding = false
+        }
+        return
+    }
     AlertDialog(onDismissRequest = dismiss, title = { Text(tr(R.string.settings)) }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Note(tr(R.string.provider))
             Provider.entries.forEach { item ->
                 Row(Modifier.fillMaxWidth().clickable { preferred = item }, verticalAlignment = Alignment.CenterVertically) {
@@ -363,28 +479,38 @@ private fun Editor(initial: Provider, initialHosts: String, initialMobile: Boole
             }
             Text(tr(R.string.smart), fontWeight = FontWeight.Bold)
             Note(tr(R.string.privacy))
-            OutlinedTextField(hosts, { if (it.length <= 1100) hosts = it }, label = { Text(tr(R.string.hosts)) },
-                isError = parsed == null, minLines = 2, maxLines = 4,
-                supportingText = { Text(tr(if (parsed == null) R.string.bad else R.string.hint)) })
+            Note(tr(R.string.hosts, parsed.size, MAX_HOSTS))
+            if (added) Text(tr(R.string.custom_added), color = Mint, fontSize = 14.sp)
+            parsed.forEachIndexed { index, name ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${index + 1}. $name", Modifier.weight(1f), fontSize = 14.sp)
+                    val higher = tr(R.string.move_up, name)
+                    IconButton(enabled = index > 0, onClick = {
+                        hosts = parsed.toMutableList().apply { add(index - 1, removeAt(index)) }.joinToString(", ")
+                    }, modifier = Modifier.semantics { contentDescription = higher }) { Text("↑", fontSize = 20.sp) }
+                    val remove = tr(R.string.remove_host, name)
+                    TextButton({ removing = name }, modifier = Modifier.semantics { contentDescription = remove }) {
+                        Text(tr(R.string.remove_confirm), color = Peach, fontSize = 13.sp)
+                    }
+                }
+            }
+            OutlinedButton({ adding = true }, enabled = parsed.size < MAX_HOSTS) { Text(tr(R.string.add_custom)) }
+            if (parsed.size == MAX_HOSTS) Note(tr(R.string.queue_full))
             Note(tr(R.string.presets))
-            presets.forEach { host ->
-                val selected = parsed?.contains(host) == true
-                FilterChip(selected = selected, enabled = parsed != null && (selected || parsed.size < 4),
-                    onClick = {
-                        val list = parsed.orEmpty()
-                        hosts = (if (selected) list - host else list + host).joinToString(", ")
-                    }, label = { Text((if (selected) "✓  " else "+  ") + host) })
+            presets.filterNot { it in parsed }.forEach { host ->
+                FilterChip(selected = false, enabled = parsed.size < MAX_HOSTS,
+                    onClick = { hosts = (parsed + host).joinToString(", ") }, label = { Text("+  $host") })
             }
             HorizontalDivider()
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(tr(R.string.mobile), Modifier.weight(1f), fontWeight = FontWeight.Bold)
-                Switch(checked = mobile && !parsed.isNullOrEmpty(), enabled = !parsed.isNullOrEmpty(),
+                Switch(checked = mobile && parsed.isNotEmpty(), enabled = parsed.isNotEmpty(),
                     onCheckedChange = { mobile = it },
                     modifier = Modifier.semantics { contentDescription = "Gemini Android" })
             }
             Note(tr(R.string.mobile_disclosure))
         }
-    }, confirmButton = { Button({ save(preferred, parsed.orEmpty().joinToString(", "), mobile && !parsed.isNullOrEmpty()) }, enabled = parsed != null) {
+    }, confirmButton = { Button({ save(preferred, parsed.joinToString(", "), mobile && parsed.isNotEmpty()) }) {
         Text(tr(R.string.save))
     } }, dismissButton = { TextButton(dismiss) { Text(tr(R.string.cancel)) } })
 }

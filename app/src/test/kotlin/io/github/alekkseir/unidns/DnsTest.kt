@@ -211,7 +211,7 @@ class DnsTest {
     @Test fun hostInputIsNormalizedAndLimited() {
         assertEquals(listOf("one.example", "two.example"), parseHosts("one.EXAMPLE, two.example one.example"))
         assertTrue(parseHosts("").isEmpty())
-        listOf("127.0.0.1", "localhost", ".x.com", "https://x.com", "x.com:853", "-hi.test", "a.b c.d e.f g.h i.j").forEach {
+        listOf("127.0.0.1", "localhost", ".x.com", "https://x.com", "x.com:853", "-hi.test", "a.b c.d e.f g.h i.j k.l m.n o.p q.r").forEach {
             assertThrows(IllegalArgumentException::class.java) { parseHosts(it) }
         }
     }

@@ -33,8 +33,6 @@ internal class LogStore(dir: File, private val limit: Int = 256 * 1024) {
     fun read() = listOf(previous, current).filter { it.exists() }.joinToString("") { it.readText() }
 }
 
-internal val presets = listOf("dns.geohide.ru", "dns.malw.link", "dns.dns-ai.ru", "d.webshiftvpn.ru")
-
 internal fun resolverLabel(name: String, hosts: List<String>) = when (name) {
     "" -> "none"
     "Google", "Cloudflare", in presets -> name

@@ -46,6 +46,8 @@ data class Status(
     val phase: Phase = Phase.OFF, val transport: String = "none", val dns: String = "", val smart: String = "",
     val queries: Int = 0, val switches: Int = 0, val checking: Boolean = false,
     val mobileQueries: Int = 0, val extendedQueries: Int = 0, val extendedFallbacks: Int = 0,
+    val underlying: Network? = null,
+    val testing: Boolean = false, val tests: Map<String, Map<String, Boolean>> = emptyMap(),
     val robin: RobinStatus = RobinStatus(),
     val codes: Map<String, SiteCheck> = emptyMap(), val lastMobile: MobileRoute? = null, val smartFallback: Boolean = false
 ) {
@@ -54,6 +56,7 @@ data class Status(
 
 class DnsService : VpnService() {
     companion object {
+        const val TEST = "io.github.alekkseir.unidns.TEST"
         const val CHECK = "io.github.alekkseir.unidns.CHECK"
         const val RELOAD = "io.github.alekkseir.unidns.RELOAD"
         const val LANGUAGE = "io.github.alekkseir.unidns.LANGUAGE"
@@ -139,10 +142,11 @@ class DnsService : VpnService() {
                 selectNetwork()
             }
             if (intent?.action == CHECK) checkServices()
+            if (intent?.action == TEST) testResolvers()
             if (intent?.action == LANGUAGE) notifications.notify(1, notification())
             return START_STICKY
         }
-        if (intent?.action in listOf(LANGUAGE, CHECK, RELOAD)) {
+        if (intent?.action in listOf(LANGUAGE, CHECK, TEST, RELOAD)) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -184,7 +188,7 @@ class DnsService : VpnService() {
         session = u
         val transport = if (networks.isCellular(next)) "cellular" else "non_cellular"
         Diagnostics.event("NETWORK selected=$transport ${logConfig()}")
-        update(Status(Phase.CHECKING, transport))
+        update(Status(Phase.CHECKING, transport, underlying = next))
         health = scope.launch {
             while (isActive && session === u) {
                 val healthy = withContext(Dispatchers.IO) {
@@ -193,7 +197,7 @@ class DnsService : VpnService() {
                 if (!healthy) {
                     closeTunnel()
                     diagnostics?.cancel()
-                    update(Status(Phase.FALLBACK, transport))
+                    update(Status(Phase.FALLBACK, transport, underlying = next))
                 } else {
                     if (tunnel == null) {
                         try {
@@ -323,6 +327,26 @@ class DnsService : VpnService() {
         update(status.value.copy(phase = Phase.ACTIVE, dns = u.router.current.get(),
             smart = u.router.special.get(), smartFallback = u.router.smartFallback,
             switches = u.router.switches.get(), queries = count.get()))
+    }
+
+    private fun testResolvers() {
+        val u = session ?: return
+        if (tunnel == null || diagnostics?.isActive == true) return
+        val plan = u.router.testPlan()
+        if (plan.isEmpty()) return
+        update(status.value.copy(testing = true, tests = emptyMap()))
+        diagnostics = scope.launch {
+            // At most one outstanding test per provider. Stop on session changes.
+            val results = plan.map { (resolver, targets) ->
+                async(Dispatchers.IO) {
+                    resolver.name to targets.mapValues { (_, host) ->
+                        ensureActive()
+                        u.router.testAddress(resolver, host)
+                    }
+                }
+            }.awaitAll().toMap()
+            if (u === session && tunnel != null) update(status.value.copy(testing = false, tests = results))
+        }
     }
 
     private fun checkServices() {
