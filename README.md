@@ -8,7 +8,7 @@ The app uses Android’s VPN permission to receive DNS queries on the phone. It 
 
 ## Get started
 
-1. Install a debug APK from a trusted build of this repository. This is a test build. Different debug signing keys can require uninstalling an earlier build first, which clears preferences.
+1. Open [Android builds](https://github.com/alekkseir/UniDNS/actions/workflows/android.yml), choose a successful run on `main` and download **UniDNS-debug** under **Artifacts** while signed into GitHub. Extract the ZIP and open `app-debug.apk` on your phone. This is a test build. Different debug signing keys can require uninstalling an earlier build first, which clears preferences.
 2. In Android network settings, set **Private DNS** to **Automatic**. On Samsung, look under **Connections → More connection settings → Private DNS**. Leave **Block connections without VPN** off. Android allows one VPN per profile, so starting UniDNS can disconnect another VPN.
 3. Open UniDNS. Tap **EN** or **RU** to switch languages immediately. The app starts in English and remembers your choice.
 4. Optionally tap **Edit** to select the preferred public resolver and add trusted Smart DNS hosts. Save your changes.

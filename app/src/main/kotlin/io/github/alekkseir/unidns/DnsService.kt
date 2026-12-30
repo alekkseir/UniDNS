@@ -13,7 +13,7 @@ import kotlinx.coroutines.sync.Semaphore
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.channels.Channel
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
@@ -26,7 +26,7 @@ enum class Phase { OFF, WAITING, CHECKING, ACTIVE, FALLBACK, ERROR, PRIVATE }
 data class Status(
     val phase: Phase = Phase.OFF, val dns: String = "", val smart: String = "",
     val queries: Int = 0, val switches: Int = 0, val checking: Boolean = false,
-    val codes: Map<String, Int> = emptyMap()
+    val codes: Map<String, Int> = emptyMap(), val smartFallback: Boolean = false
 ) {
     val running get() = phase != Phase.OFF && phase != Phase.ERROR
 }
@@ -51,7 +51,7 @@ class DnsService : VpnService() {
     private var diagnostics: Job? = null
     private val capacity = Semaphore(16)
     private val count = AtomicInteger()
-    private val urgent = AtomicBoolean()
+    private val urgent = Channel<Unit>(Channel.CONFLATED)
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(n: Network) = selectNetwork()
@@ -152,10 +152,8 @@ class DnsService : VpnService() {
                     }
                     report(u)
                 }
-                urgent.set(false)
-                repeat(if (healthy) 60 else 15) {
-                    if (!urgent.get()) delay(1000)
-                }
+                if (healthy) withTimeoutOrNull(60_000L) { urgent.receive() }
+                else delay(15_000L)
             }
         }
     }
@@ -179,7 +177,7 @@ class DnsService : VpnService() {
                         try {
                             val q = Wire.request(packet.query)
                             val result = u.router.resolve(packet.query)
-                            if (result == null) urgent.set(true)
+                            if (result == null) urgent.trySend(Unit)
                             val bytes = result?.data?.takeIf { it.size <= Packet.MTU - 28 } ?: Wire.failure(q)
                             synchronized(output) {
                                 if (fd.fileDescriptor.valid()) output.write(packet.response(bytes))
@@ -203,7 +201,8 @@ class DnsService : VpnService() {
 
     private fun report(u: Upstreams) {
         update(status.value.copy(phase = Phase.ACTIVE, dns = u.router.current.get(),
-            smart = u.router.special.get(), switches = u.router.switches.get(), queries = count.get()))
+            smart = u.router.special.get(), smartFallback = u.router.smartFallback,
+            switches = u.router.switches.get(), queries = count.get()))
     }
 
     private fun checkServices() {
@@ -235,7 +234,7 @@ class DnsService : VpnService() {
         session = null
         network = null
         count.set(0)
-        urgent.set(false)
+        urgent.tryReceive()
     }
 
     private fun finishService(phase: Phase = Phase.OFF) {

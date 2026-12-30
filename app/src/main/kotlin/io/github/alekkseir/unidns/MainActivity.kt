@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import androidx.core.content.edit
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -86,7 +87,7 @@ class MainActivity : ComponentActivity() {
                     Surface(Modifier.fillMaxSize(), color = Night) {
                         Dashboard(state, lang, primary, hosts, denied, change = {
                             lang = it
-                            prefs.edit().putString("lang", it).apply()
+                            prefs.edit { putString("lang", it) }
                             if (state.running) startService(service(DnsService.LANGUAGE))
                         }, toggle = {
                             denied = false
@@ -108,7 +109,10 @@ class MainActivity : ComponentActivity() {
                     if (editor && !state.running) Editor(primary, hosts, { editor = false }) { p, h ->
                         primary = p
                         hosts = h
-                        prefs.edit().putString("provider", p.name).putString("hosts", h).apply()
+                        prefs.edit {
+                            putString("provider", p.name)
+                            putString("hosts", h)
+                        }
                         editor = false
                     }
                 }
@@ -189,7 +193,12 @@ private fun Dashboard(
                 Column(Modifier.weight(1f)) { Note(tr(R.string.switches)); Text(state.switches.toString(), fontSize = 19.sp) }
             }
             Note(tr(R.string.smart))
-            Text(state.smart.ifBlank { hosts.ifBlank { tr(R.string.standard) } }, color = Violet)
+            Text(when {
+                !live -> hosts.ifBlank { tr(R.string.standard) }
+                hosts.isEmpty() || state.smartFallback -> tr(R.string.standard)
+                state.smart.isEmpty() -> tr(R.string.smart_ready)
+                else -> state.smart
+            }, color = Violet)
             if (state.running) Note(tr(R.string.locked))
         }
         Block {

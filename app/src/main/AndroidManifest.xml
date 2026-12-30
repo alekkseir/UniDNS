@@ -1,10 +1,10 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:tools="http://schemas.android.com/tools" xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-    <application android:allowBackup="false" android:label="UniDNS" android:icon="@drawable/ic_unidns"
+    <application android:allowBackup="false" android:dataExtractionRules="@xml/data_rules" android:label="UniDNS" android:icon="@drawable/ic_unidns"
         android:theme="@style/Theme.UniDNS" android:usesCleartextTraffic="false">
         <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -12,7 +12,10 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <service android:name=".DnsService" android:exported="true"
+        <!-- Approved VPN apps qualify via the VPN role checked by VpnService.prepare().
+             Lint 8.9 only models the alternative exact-alarm route to systemExempted.
+             https://developer.android.com/develop/background-work/services/fgs/service-types#system-exempted -->
+        <service tools:ignore="ForegroundServicePermission" android:name=".DnsService" android:exported="true"
             android:foregroundServiceType="systemExempted" android:permission="android.permission.BIND_VPN_SERVICE">
             <intent-filter>
                 <action android:name="android.net.VpnService"/>

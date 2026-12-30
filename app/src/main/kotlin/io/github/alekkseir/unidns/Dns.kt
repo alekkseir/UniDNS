@@ -73,13 +73,19 @@ class Router(
     val current = AtomicReference("")
     val special = AtomicReference("")
     val switches = AtomicInteger()
+    @Volatile var smartFallback = false
+        private set
 
     // A failed Smart DNS must never take ordinary sites down with it.
     fun resolve(bytes: ByteArray, probe: Boolean = false): Answer? {
         val q = Wire.request(bytes)
         val ai = !probe && smart.isNotEmpty() && isSmartDomain(q.question.name.toString())
         if (ai) {
-            attempt(smart, bytes, q, true, false)?.let { return it }
+            attempt(smart, bytes, q, true, false)?.let {
+                smartFallback = false
+                return it
+            }
+            smartFallback = true
             special.set("")
         }
         return attempt(regular, bytes, q, false, probe)
