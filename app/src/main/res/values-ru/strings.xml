@@ -51,4 +51,6 @@
     <string name="route_backup">Резервный DNS · %1$s</string>
     <string name="presets">Выбирай только доверенные серверы в порядке приоритета. Доступность не гарантируется.</string>
     <string name="mobile_disclosure">Направлять через Smart DNS запросы к четырём адресам Google API, связанным с Gemini и Ассистентом. Их могут использовать и другие приложения. Доступ не гарантирован.</string>
+    <string name="last_anr">Android зафиксировал зависание (ANR) %1$s.</string>
+    <string name="last_crash">Android зафиксировал сбой приложения %1$s.</string>
 </resources>

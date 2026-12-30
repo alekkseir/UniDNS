@@ -2,6 +2,12 @@ package io.github.alekkseir.unidns
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.text.DateFormat
+import java.util.Date
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
@@ -246,6 +252,7 @@ private fun Dashboard(
             HorizontalDivider(color = Muted.copy(.2f))
             Note(tr(R.string.diagnostics))
         }
+        PreviousExit()
         Note("UniDNS  ·  " + BuildConfig.VERSION_NAME, true)
     }
 }
@@ -310,4 +317,30 @@ private fun Editor(initial: Provider, initialHosts: String, initialMobile: Boole
     }, confirmButton = { Button({ save(preferred, parsed.orEmpty().joinToString(", "), mobile && !parsed.isNullOrEmpty()) }, enabled = parsed != null) {
         Text(tr(R.string.save))
     } }, dismissButton = { TextButton(dismiss) { Text(tr(R.string.cancel)) } })
+}
+
+@Composable
+private fun PreviousExit() {
+    if (Build.VERSION.SDK_INT < 30) return
+    val context = LocalContext.current.applicationContext
+    val incident by produceState<Pair<Int, Long>?>(null) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val manager = context.getSystemService(ActivityManager::class.java)
+                manager.getHistoricalProcessExitReasons(context.packageName, 0, 10)
+                    .firstOrNull {
+                        it.timestamp > System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000 &&
+                            it.reason in setOf(ApplicationExitInfo.REASON_ANR, ApplicationExitInfo.REASON_CRASH,
+                                ApplicationExitInfo.REASON_CRASH_NATIVE)
+                    }?.let { it.reason to it.timestamp }
+            }.getOrNull()
+        }
+    }
+    incident?.let { (reason, timestamp) ->
+        val label = when (reason) {
+            ApplicationExitInfo.REASON_ANR -> R.string.last_anr
+            else -> R.string.last_crash
+        }
+        Note(tr(label, DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(timestamp))))
+    }
 }

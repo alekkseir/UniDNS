@@ -7,6 +7,11 @@ import android.content.res.Configuration
 import android.net.*
 import android.os.*
 import android.system.OsConstants
+import android.system.Os
+import android.system.StructPollfd
+import android.util.Log
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Semaphore
@@ -38,6 +43,9 @@ class DnsService : VpnService() {
         const val LANGUAGE = "io.github.alekkseir.unidns.LANGUAGE"
         const val STOP = "io.github.alekkseir.unidns.STOP"
         val status = MutableStateFlow(Status())
+        // Cleanup outlives the service. In particular, closing an idle TLS socket can do I/O.
+        private val cleanup = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val establishLock = Mutex()
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -47,18 +55,39 @@ class DnsService : VpnService() {
     private var registered = false
     private var network: Network? = null
     private var session: Upstreams? = null
-    private var tunnel: ParcelFileDescriptor? = null
+    @Volatile private var tunnel: ParcelFileDescriptor? = null
     private var health: Job? = null
     private var diagnostics: Job? = null
-    private val capacity = Semaphore(16)
+    private val networks = NetworkPool<Network>()
+    private var retry: Job? = null
     private val count = AtomicInteger()
     private val urgent = Channel<Unit>(Channel.CONFLATED)
 
+    private val refresh = Runnable { selectNetwork() }
+
+    // Do not call synchronous ConnectivityManager getters from network callbacks.
+    // Wait for capabilities AND link properties, then coalesce handover events.
+    private inline fun change(block: () -> Unit) {
+        if (!registered) return
+        block()
+        main.removeCallbacks(refresh)
+        main.postDelayed(refresh, 120L)
+    }
+
     private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(n: Network) = selectNetwork()
-        override fun onLost(n: Network) = selectNetwork()
-        override fun onCapabilitiesChanged(n: Network, caps: NetworkCapabilities) = selectNetwork()
-        override fun onLinkPropertiesChanged(n: Network, props: LinkProperties) = selectNetwork()
+        override fun onAvailable(n: Network) = change { networks.available(n) }
+        override fun onLost(n: Network) = change { networks.lost(n) }
+        override fun onBlockedStatusChanged(n: Network, blocked: Boolean) = change { networks.blocked(n, blocked) }
+        override fun onCapabilitiesChanged(n: Network, caps: NetworkCapabilities) = change {
+            networks.capabilities(n,
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))
+        }
+        override fun onLinkPropertiesChanged(n: Network, props: LinkProperties) = change {
+            networks.properties(n, props.privateDnsServerName != null)
+        }
     }
 
     private fun notification(): Notification {
@@ -115,23 +144,16 @@ class DnsService : VpnService() {
         return START_STICKY
     }
 
-    @Suppress("DEPRECATION")
     private fun selectNetwork() {
         if (!registered) return
-        val next = cm.allNetworks.mapNotNull { n ->
-            val c = cm.getNetworkCapabilities(n) ?: return@mapNotNull null
-            if (!c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
-                !c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
-                !c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return@mapNotNull null
-            n to if (c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) 1 else 0
-        }.minByOrNull { it.second }?.first
-        val strict = next != null && cm.getLinkProperties(next)?.privateDnsServerName != null
-        if (next == network && !strict && (next != null || status.value.phase == Phase.WAITING)) return
-        reset()
-        if (strict || next == null) {
-            update(Status(if (strict) Phase.PRIVATE else Phase.WAITING))
+        val next = networks.selected
+        if (next == null) {
+            if (session != null) reset()
+            update(Status(if (networks.hasPrivateDns) Phase.PRIVATE else Phase.WAITING))
             return
         }
+        if (next == network && session != null) return
+        reset()
         network = next
         val preferred = Provider.valueOf(prefs.getString("provider", Provider.CLOUDFLARE.name)!!)
         val u = Upstreams(next, preferred, parseHosts(prefs.getString("hosts", "")!!),
@@ -151,8 +173,11 @@ class DnsService : VpnService() {
                     if (tunnel == null) {
                         try {
                             attach(next, u)
-                        } catch (_: Exception) {
-                            finishService(Phase.ERROR)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (e: Exception) {
+                            Log.w("UniDNS", "Interface setup failed", e)
+                            if (session === u) retryInterface()
                             return@launch
                         }
                     }
@@ -164,17 +189,59 @@ class DnsService : VpnService() {
         }
     }
 
-    private fun attach(n: Network, u: Upstreams) {
-        val fd = checkNotNull(Builder().setSession("UniDNS").setMtu(Packet.MTU)
-            .addAddress(Packet.LOCAL, 32).addDnsServer(Packet.DNS).addRoute(Packet.DNS, 32)
-            .allowFamily(OsConstants.AF_INET6).setBlocking(true).setUnderlyingNetworks(arrayOf(n)).establish())
-        tunnel = fd
-        val input = FileInputStream(fd.fileDescriptor)
-        val output = FileOutputStream(fd.fileDescriptor)
+    private fun retryInterface() {
+        reset()
+        if (!registered) return
+        update(Status(Phase.WAITING))
+        retry = scope.launch {
+            delay(1500)
+            if (prepare(this@DnsService) == null) selectNetwork() else finishService(Phase.ERROR)
+        }
+    }
+
+    private suspend fun attach(n: Network, u: Upstreams) {
+        // If a handover cancels establishment, release the undelivered descriptor.
+        var pending: ParcelFileDescriptor? = null
+        try {
+            withContext(Dispatchers.IO) {
+                establishLock.withLock {
+                    ensureActive()
+                    pending = checkNotNull(Builder().setSession("UniDNS").setMtu(Packet.MTU)
+                        .addAddress(Packet.LOCAL, 32).addDnsServer(Packet.DNS).addRoute(Packet.DNS, 32)
+                        .allowFamily(OsConstants.AF_INET6).setBlocking(false)
+                        .setUnderlyingNetworks(arrayOf(n)).establish())
+                }
+            }
+            ensureActiveSession(u)
+            val fd = checkNotNull(pending)
+            tunnel = fd
+            startReader(fd, u)
+            pending = null
+        } finally {
+            pending?.let { unused -> cleanup.launch { runCatching { unused.close() } } }
+        }
+    }
+
+    private fun ensureActiveSession(u: Upstreams) {
+        if (!registered || session !== u) throw CancellationException("Session retired")
+    }
+
+    private fun startReader(fd: ParcelFileDescriptor, u: Upstreams) {
+        val capacity = Semaphore(16)
         thread(name = "UniDNS reader", isDaemon = true) {
-            val buf = ByteArray(Packet.MTU)
             try {
-                while (fd.fileDescriptor.valid()) {
+                val input = FileInputStream(fd.fileDescriptor)
+                val output = FileOutputStream(fd.fileDescriptor)
+                val poll = StructPollfd().apply {
+                    this.fd = fd.fileDescriptor
+                    events = OsConstants.POLLIN.toShort()
+                }
+                val descriptors = arrayOf(poll)
+                val buf = ByteArray(Packet.MTU)
+                while (tunnel === fd) {
+                    // A finite wait avoids an orphaned blocking read after a network loss.
+                    if (Os.poll(descriptors, 1500) == 0) continue
+                    if (tunnel !== fd || poll.revents.toInt() and OsConstants.POLLIN == 0) break
                     val size = input.read(buf)
                     if (size < 0) break
                     val packet = Packet.read(buf, size) ?: continue
@@ -183,6 +250,7 @@ class DnsService : VpnService() {
                         try {
                             val q = Wire.request(packet.query)
                             val result = u.router.resolve(packet.query)
+                            if (tunnel !== fd) return@launch
                             if (result == null) urgent.trySend(Unit)
                             val bytes = result?.data?.takeIf { it.size <= Packet.MTU - 28 } ?: Wire.failure(q)
                             synchronized(output) {
@@ -209,7 +277,7 @@ class DnsService : VpnService() {
             } catch (_: Exception) {
                 // Closing the descriptor interrupts the blocking read.
             } finally {
-                main.post { if (fd === tunnel) finishService(Phase.ERROR) }
+                main.post { if (fd === tunnel && registered) retryInterface() }
             }
         }
     }
@@ -238,34 +306,48 @@ class DnsService : VpnService() {
     private fun closeTunnel() {
         val previous = tunnel
         tunnel = null
-        runCatching { previous?.close() }
+        if (previous != null) cleanup.launch { runCatching { previous.close() } }
     }
 
     private fun reset() {
+        retry?.cancel()
         health?.cancel()
         diagnostics?.cancel()
-        closeTunnel()
-        session?.close()
+        val retired = session
         session = null
+        closeTunnel()
+        if (retired != null) cleanup.launch {
+            runCatching { retired.close() }.onFailure { Log.w("UniDNS", "Resolver cleanup failed", it) }
+        }
         network = null
         count.set(0)
         urgent.tryReceive()
     }
 
-    private fun finishService(phase: Phase = Phase.OFF) {
+    private fun detach() {
         if (registered) {
             registered = false
+            main.removeCallbacks(refresh)
+            networks.clear()
             runCatching { cm.unregisterNetworkCallback(callback) }
         }
         reset()
+    }
+
+    private fun finishService(phase: Phase = Phase.OFF) {
+        detach()
         status.value = Status(phase)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
-    override fun onRevoke() { main.post { finishService() } }
+    override fun onRevoke() { main.post { if (registered) finishService() } }
+
     override fun onDestroy() {
-        if (registered) finishService()
+        if (registered) {
+            detach()
+            status.value = Status()
+        }
         scope.cancel()
         super.onDestroy()
     }

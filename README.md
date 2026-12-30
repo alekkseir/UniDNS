@@ -1,6 +1,6 @@
 # UniDNS
 
-**Automatic DNS failover for Android 9 and later** · 0.1.1-alpha · English / Russian
+**Automatic DNS failover for Android 9 and later** · 0.1.2-alpha · English / Russian
 
 UniDNS keeps a backup DNS resolver ready on Wi-Fi and mobile data. If a resolver stops answering, the app tries another provider. If both public resolvers fail, it closes the local VPN interface so Android can use the network’s own DNS while UniDNS checks for recovery.
 
@@ -17,6 +17,12 @@ The app uses Android’s VPN permission to receive DNS queries on the phone. It 
 7. Tap **Stop** to return to Android networking. You can also use **Edit** while connected. Saving resets the local DNS session and runs a new health check.
 
 For startup after a reboot, Android’s **Always-on VPN** setting can start UniDNS on supported devices. Keep lockdown off so ordinary traffic can still travel directly. Disable Always-on before stopping permanently.
+
+## Stopping and reconnecting
+
+**Stop** ends DNS processing and leaves the dashboard open. Turning off Wi-Fi and mobile data should show **Waiting for internet**. UniDNS waits for a validated network, then rechecks the resolver before rebuilding the local VPN. A brief transition between Wi-Fi and cellular can reset counters.
+
+Starting with 0.1.2, Android 11 and newer can show a previous crash or application-not-responding event near the version label. The app reads its own recent process exit history locally. It shows the latest recorded crash or freeze from the last seven days, which may belong to a previous version. The time helps distinguish an old event from a new failure. No stack trace or process history is uploaded.
 
 ## Resolver behavior
 
@@ -82,4 +88,5 @@ On Windows use `gradlew.bat testDebugUnitTest lintDebug assembleDebug`. The APK 
 - Browse ordinary sites, then switch from Wi-Fi to mobile data and back. Check the resolver and query count.
 - Use an unreachable test DoT host for the AI list. Ordinary sites should keep working. Clear the host after testing.
 - On a controlled test network, make both public resolvers unreachable and check that Android DNS resumes. Restore connectivity and verify automatic recovery.
+- Disable both mobile data and Wi-Fi, wait for **Waiting for internet**, then reconnect. Check that the dashboard stays open and restarts DNS.
 - Stop the service and verify the VPN icon disappears and the system Private DNS preference stays unchanged.
