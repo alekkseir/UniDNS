@@ -28,6 +28,46 @@ class DnsTest {
         assertFalse(isSmartDomain("claude.ai.example.org"))
     }
 
+    @Test fun mobileRulesRequireExplicitOptInAndMatchOnlyExactHosts() {
+        val special = Resolver("special") { answer(it) }
+        val off = Router(listOf(good), listOf(special))
+        val enabled = Router(listOf(good), listOf(special), mobile = true)
+        for (host in mobileHosts) {
+            assertFalse(off.resolve(Wire.query(host))!!.smart)
+            assertTrue(enabled.resolve(Wire.query(host))!!.smart)
+            assertFalse(isMobileHost("sub.$host"))
+            assertFalse(isMobileHost("$host.example.org"))
+        }
+        for (host in listOf("accounts.google.com", "www.google.com", "www.googleapis.com", "mail.google.com")) {
+            assertFalse(enabled.resolve(Wire.query(host))!!.smart)
+        }
+    }
+
+    @Test fun mobileFailoverDoesNotAlterWebProbeResults() {
+        val api = Wire.query("proactivebackend-pa.googleapis.com")
+        val enabled = Router(listOf(good), listOf(Resolver("custom") {
+            if (it === api) answer(it, Rcode.NXDOMAIN) else answer(it)
+        }), mobile = true)
+        val web = enabled.resolve(Wire.query("gemini.google.com"))!!
+        assertEquals("regular", enabled.resolve(api)?.source)
+        assertTrue(enabled.smartFallback)
+        assertTrue(web.smart)
+        assertEquals("custom", web.source)
+    }
+
+    @Test fun emptySmartARecordTriesBackupButDoesNotLeakEmptyAAAA() {
+        val empty = Resolver("first") { query ->
+            Message(query).apply { header.setFlag(Flags.QR.toInt()) }.toWire()
+        }
+        val backup = Resolver("second") { answer(it) }
+        val r = Router(listOf(good), listOf(empty, backup), mobile = true)
+        val host = "proactivebackend-pa.googleapis.com"
+        assertEquals("second", r.resolve(Wire.query(host))?.source)
+        val aaaa = Message.newQuery(org.xbill.DNS.Record.newRecord(
+            Name.fromString("$host."), Type.AAAA, DClass.IN)).toWire()
+        assertEquals("first", r.resolve(aaaa)?.source)
+    }
+
     @Test fun smartNeverReceivesUnrelatedNames() {
         var calls = 0
         val router = Router(listOf(good), listOf(Resolver("smart") { calls++; answer(it) }))

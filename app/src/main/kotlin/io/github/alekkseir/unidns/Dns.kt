@@ -15,8 +15,20 @@ private val smartSuffixes = services.values + listOf(
     "openai.com", "oaistatic.com", "oaiusercontent.com", "anthropic.com", "claude.com"
 )
 
-fun isSmartDomain(name: String): Boolean {
+// Exact names only. Some of these APIs are shared with Google Assistant.
+// Never send all of googleapis.com, Google sign-in or search to a custom resolver.
+internal val mobileHosts = setOf(
+    "proactivebackend-pa.googleapis.com",
+    "assistant-s3-pa.googleapis.com",
+    "assistantfrontend-pa.googleapis.com",
+    "generativelanguage.googleapis.com"
+)
+
+fun isMobileHost(name: String) = name.lowercase().trimEnd('.') in mobileHosts
+
+fun isSmartDomain(name: String, mobile: Boolean = false): Boolean {
     val host = name.lowercase().trimEnd('.')
+    if (mobile && isMobileHost(host)) return true
     return smartSuffixes.any { host == it || host.endsWith(".$it") }
 }
 
@@ -64,9 +76,13 @@ object Wire {
 class Resolver(val name: String, val exchange: (ByteArray) -> ByteArray)
 data class Answer(val source: String, val data: ByteArray, val smart: Boolean)
 
+data class SiteCheck(val source: String, val smart: Boolean, val code: Int? = null)
+data class MobileRoute(val source: String, val smart: Boolean)
+
 class Router(
     private val regular: List<Resolver>,
     private val smart: List<Resolver>,
+    private val mobile: Boolean = false,
     private val now: () -> Long = { System.nanoTime() / 1_000_000 }
 ) {
     private val retryAt = ConcurrentHashMap<String, Long>()
@@ -79,7 +95,7 @@ class Router(
     // A failed Smart DNS must never take ordinary sites down with it.
     fun resolve(bytes: ByteArray, probe: Boolean = false): Answer? {
         val q = Wire.request(bytes)
-        val ai = !probe && smart.isNotEmpty() && isSmartDomain(q.question.name.toString())
+        val ai = !probe && smart.isNotEmpty() && isSmartDomain(q.question.name.toString(), mobile)
         if (ai) {
             attempt(smart, bytes, q, true, false)?.let {
                 smartFallback = false
@@ -104,6 +120,9 @@ class Router(
                 val response = Wire.valid(q, data)
                 if (probe) require(response.getSection(Section.ANSWER).any { it is ARecord })
                 if (ai && response.rcode == Rcode.NXDOMAIN) continue
+                // Some resolvers intentionally omit AAAA. Do not retry those over public DNS.
+                if (ai && q.question.type == Type.A &&
+                    response.getSection(Section.ANSWER).none { it is ARecord || it is CNAMERecord }) continue
                 retryAt.remove(resolver.name)
                 val before = active.getAndSet(resolver.name)
                 if (before.isNotEmpty() && before != resolver.name) switches.incrementAndGet()

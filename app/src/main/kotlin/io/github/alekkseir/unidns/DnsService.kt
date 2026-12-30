@@ -26,7 +26,7 @@ enum class Phase { OFF, WAITING, CHECKING, ACTIVE, FALLBACK, ERROR, PRIVATE }
 data class Status(
     val phase: Phase = Phase.OFF, val dns: String = "", val smart: String = "",
     val queries: Int = 0, val switches: Int = 0, val checking: Boolean = false,
-    val codes: Map<String, Int> = emptyMap(), val smartFallback: Boolean = false
+    val codes: Map<String, SiteCheck> = emptyMap(), val lastMobile: MobileRoute? = null, val smartFallback: Boolean = false
 ) {
     val running get() = phase != Phase.OFF && phase != Phase.ERROR
 }
@@ -34,6 +34,7 @@ data class Status(
 class DnsService : VpnService() {
     companion object {
         const val CHECK = "io.github.alekkseir.unidns.CHECK"
+        const val RELOAD = "io.github.alekkseir.unidns.RELOAD"
         const val LANGUAGE = "io.github.alekkseir.unidns.LANGUAGE"
         const val STOP = "io.github.alekkseir.unidns.STOP"
         val status = MutableStateFlow(Status())
@@ -83,11 +84,15 @@ class DnsService : VpnService() {
             return START_NOT_STICKY
         }
         if (registered) {
+            if (intent?.action == RELOAD) {
+                reset()
+                selectNetwork()
+            }
             if (intent?.action == CHECK) checkServices()
             if (intent?.action == LANGUAGE) notifications.notify(1, notification())
             return START_STICKY
         }
-        if (intent?.action == LANGUAGE || intent?.action == CHECK) {
+        if (intent?.action in listOf(LANGUAGE, CHECK, RELOAD)) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -129,7 +134,8 @@ class DnsService : VpnService() {
         }
         network = next
         val preferred = Provider.valueOf(prefs.getString("provider", Provider.CLOUDFLARE.name)!!)
-        val u = Upstreams(next, preferred, parseHosts(prefs.getString("hosts", "")!!))
+        val u = Upstreams(next, preferred, parseHosts(prefs.getString("hosts", "")!!),
+            prefs.getBoolean("mobile", false))
         session = u
         update(Status(Phase.CHECKING))
         health = scope.launch {
@@ -182,8 +188,17 @@ class DnsService : VpnService() {
                             synchronized(output) {
                                 if (fd.fileDescriptor.valid()) output.write(packet.response(bytes))
                             }
-                            count.incrementAndGet()
-                            withContext(Dispatchers.Main) { if (fd === tunnel) report(u) }
+                            val mobile = isMobileHost(q.question.name.toString())
+                            withContext(Dispatchers.Main) {
+                                if (fd === tunnel) {
+                                    count.incrementAndGet()
+                                    if (mobile) {
+                                        val last = MobileRoute(result?.source.orEmpty(), result?.smart == true)
+                                        update(status.value.copy(lastMobile = last))
+                                    }
+                                    report(u)
+                                }
+                            }
                         } catch (_: Exception) {
                             // Drop malformed packets and responses to a retired interface.
                         } finally {
@@ -211,7 +226,7 @@ class DnsService : VpnService() {
         update(status.value.copy(checking = true, codes = emptyMap()))
         diagnostics = scope.launch {
             val codes = services.map { (name, host) ->
-                async(Dispatchers.IO) { name to runCatching { u.check(host) }.getOrDefault(0) }
+                async(Dispatchers.IO) { name to runCatching { u.check(host) }.getOrDefault(SiteCheck("", false)) }
             }.awaitAll().toMap()
             if (u === session && tunnel != null) {
                 update(status.value.copy(checking = false, codes = codes))

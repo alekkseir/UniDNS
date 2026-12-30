@@ -78,6 +78,7 @@ class MainActivity : ComponentActivity() {
             var consent by rememberSaveable { mutableStateOf(false) }
             var editor by rememberSaveable { mutableStateOf(false) }
             var primary by remember { mutableStateOf(Provider.valueOf(prefs.getString("provider", Provider.CLOUDFLARE.name)!!)) }
+            var mobile by remember { mutableStateOf(prefs.getBoolean("mobile", false)) }
             var hosts by remember { mutableStateOf(prefs.getString("hosts", "")!!) }
             CompositionLocalProvider(LocalContext provides ctx, LocalConfiguration provides ctx.resources.configuration) {
                 MaterialTheme(colorScheme = darkColorScheme(
@@ -85,7 +86,7 @@ class MainActivity : ComponentActivity() {
                     surface = Panel, onSurface = Color.White, surfaceContainerHigh = Panel
                 )) {
                     Surface(Modifier.fillMaxSize(), color = Night) {
-                        Dashboard(state, lang, primary, hosts, denied, change = {
+                        Dashboard(state, lang, primary, hosts, mobile, denied, change = {
                             lang = it
                             prefs.edit { putString("lang", it) }
                             if (state.running) startService(service(DnsService.LANGUAGE))
@@ -106,13 +107,16 @@ class MainActivity : ComponentActivity() {
                             else prepareDns()
                         }) { Text(tr(R.string.connect)) } }
                     )
-                    if (editor && !state.running) Editor(primary, hosts, { editor = false }) { p, h ->
+                    if (editor) Editor(primary, hosts, mobile, { editor = false }) { p, h, m ->
+                        mobile = m
                         primary = p
                         hosts = h
                         prefs.edit {
                             putString("provider", p.name)
                             putString("hosts", h)
+                            putBoolean("mobile", m)
                         }
+                        if (state.running) startService(service(DnsService.RELOAD))
                         editor = false
                     }
                 }
@@ -123,7 +127,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun Dashboard(
-    state: Status, lang: String, primary: Provider, hosts: String, denied: Boolean,
+    state: Status, lang: String, primary: Provider, hosts: String, mobile: Boolean, denied: Boolean,
     change: (String) -> Unit, toggle: () -> Unit, edit: () -> Unit, check: () -> Unit
 ) {
     val live = state.phase == Phase.ACTIVE
@@ -184,22 +188,36 @@ private fun Dashboard(
                     Note(tr(if (live) R.string.dns else R.string.provider))
                     Text(state.dns.ifBlank { primary.title }, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                 }
-                if (!state.running) TextButton(edit) { Text(tr(R.string.edit)) }
-                else Text(tr(R.string.auto), color = Mint, fontSize = 13.sp)
+                TextButton(edit) { Text(tr(R.string.edit)) }
             }
             HorizontalDivider(color = Muted.copy(.2f))
             Row {
                 Column(Modifier.weight(1f)) { Note(tr(R.string.queries)); Text(state.queries.toString(), fontSize = 19.sp) }
                 Column(Modifier.weight(1f)) { Note(tr(R.string.switches)); Text(state.switches.toString(), fontSize = 19.sp) }
             }
-            Note(tr(R.string.smart))
-            Text(when {
-                !live -> hosts.ifBlank { tr(R.string.standard) }
-                hosts.isEmpty() || state.smartFallback -> tr(R.string.standard)
-                state.smart.isEmpty() -> tr(R.string.smart_ready)
-                else -> state.smart
-            }, color = Violet)
-            if (state.running) Note(tr(R.string.locked))
+            HorizontalDivider(color = Muted.copy(.2f))
+            Text(tr(R.string.smart), fontWeight = FontWeight.SemiBold)
+            when {
+                hosts.isEmpty() -> {
+                    Text(tr(R.string.no_smart), color = Peach)
+                    Note(tr(R.string.setup_hint))
+                    OutlinedButton(edit) { Text(tr(R.string.add_smart)) }
+                }
+                else -> {
+                    Note(hosts)
+                    if (live && state.smartFallback) Text(tr(R.string.smart_failed), color = Peach)
+                }
+            }
+            Text(tr(R.string.mobile), fontWeight = FontWeight.SemiBold)
+            val last = state.lastMobile
+            when {
+                !mobile || hosts.isEmpty() -> Note(tr(R.string.mobile_off))
+                !live -> Note(tr(R.string.smart_ready))
+                last == null -> Note(tr(R.string.mobile_wait))
+                last.source.isEmpty() -> Text(tr(R.string.dns_error), color = Peach)
+                else -> Text(tr(R.string.last_dns, route(last.source, last.smart, true)),
+                    color = if (last.smart) Violet else Peach, fontSize = 14.sp)
+            }
         }
         Block {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -207,21 +225,28 @@ private fun Dashboard(
                 TextButton(check, enabled = live && !state.checking) { Text(tr(R.string.check)) }
             }
             services.keys.forEach { name ->
-                val code = state.codes[name]
+                val result = state.codes[name]
+                val code = result?.code
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(name, Modifier.weight(1f))
                     Text(when {
                         state.checking -> "…"
-                        code == null -> tr(R.string.unchecked)
-                        code == 0 -> tr(R.string.failed)
+                        result == null -> tr(R.string.unchecked)
+                        result.source.isEmpty() -> tr(R.string.dns_error)
+                        code == null -> tr(R.string.failed)
+                        code in 200..299 -> tr(R.string.web_reply, code)
+                        code in 300..399 -> tr(R.string.redirect, code)
                         else -> "HTTP $code"
-                    }, color = when (code) { null -> Muted; in 200..399 -> Mint; else -> Peach }, fontSize = 14.sp)
+                    }, color = if (result != null && (code == null || code >= 400)) Peach else Muted, fontSize = 14.sp)
+                }
+                if (result != null && result.source.isNotEmpty()) {
+                    Note(route(result.source, result.smart, hosts.isNotEmpty()))
                 }
             }
             HorizontalDivider(color = Muted.copy(.2f))
             Note(tr(R.string.diagnostics))
         }
-        Note("UniDNS  ·  0.1.0 α", true)
+        Note("UniDNS  ·  " + BuildConfig.VERSION_NAME, true)
     }
 }
 
@@ -237,7 +262,16 @@ private fun Note(text: String, center: Boolean = false) {
 }
 
 @Composable
-private fun Editor(initial: Provider, initialHosts: String, dismiss: () -> Unit, save: (Provider, String) -> Unit) {
+private fun route(source: String, smart: Boolean, configured: Boolean) = tr(when {
+    smart -> R.string.route_smart
+    configured -> R.string.route_backup
+    else -> R.string.route_standard
+}, source)
+
+@Composable
+private fun Editor(initial: Provider, initialHosts: String, initialMobile: Boolean,
+                   dismiss: () -> Unit, save: (Provider, String, Boolean) -> Unit) {
+    var mobile by rememberSaveable { mutableStateOf(initialMobile) }
     var preferred by rememberSaveable { mutableStateOf(initial) }
     var hosts by rememberSaveable { mutableStateOf(initialHosts) }
     val parsed = runCatching { parseHosts(hosts) }.getOrNull()
@@ -255,8 +289,25 @@ private fun Editor(initial: Provider, initialHosts: String, dismiss: () -> Unit,
             OutlinedTextField(hosts, { if (it.length <= 1100) hosts = it }, label = { Text(tr(R.string.hosts)) },
                 isError = parsed == null, minLines = 2, maxLines = 4,
                 supportingText = { Text(tr(if (parsed == null) R.string.bad else R.string.hint)) })
+            Note(tr(R.string.presets))
+            listOf("dns.geohide.ru", "dns.malw.link", "dns.dns-ai.ru", "d.webshiftvpn.ru").forEach { host ->
+                val selected = parsed?.contains(host) == true
+                FilterChip(selected = selected, enabled = parsed != null && (selected || parsed.size < 4),
+                    onClick = {
+                        val list = parsed.orEmpty()
+                        hosts = (if (selected) list - host else list + host).joinToString(", ")
+                    }, label = { Text((if (selected) "✓  " else "+  ") + host) })
+            }
+            HorizontalDivider()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(tr(R.string.mobile), Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                Switch(checked = mobile && !parsed.isNullOrEmpty(), enabled = !parsed.isNullOrEmpty(),
+                    onCheckedChange = { mobile = it },
+                    modifier = Modifier.semantics { contentDescription = "Gemini Android" })
+            }
+            Note(tr(R.string.mobile_disclosure))
         }
-    }, confirmButton = { Button({ save(preferred, parsed.orEmpty().joinToString(", ")) }, enabled = parsed != null) {
+    }, confirmButton = { Button({ save(preferred, parsed.orEmpty().joinToString(", "), mobile && !parsed.isNullOrEmpty()) }, enabled = parsed != null) {
         Text(tr(R.string.save))
     } }, dismissButton = { TextButton(dismiss) { Text(tr(R.string.cancel)) } })
 }

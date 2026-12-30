@@ -1,6 +1,6 @@
 # UniDNS
 
-**Automatic DNS failover for Android 9 and later** · 0.1.0-alpha · English / Русский
+**Automatic DNS failover for Android 9 and later** · 0.1.1-alpha · English / Russian
 
 UniDNS keeps a backup DNS resolver ready on Wi-Fi and mobile data. If a resolver stops answering, the app tries another provider. If both public resolvers fail, it closes the local VPN interface so Android can use the network’s own DNS while UniDNS checks for recovery.
 
@@ -14,7 +14,7 @@ The app uses Android’s VPN permission to receive DNS queries on the phone. It 
 4. Optionally tap **Edit** to select the preferred public resolver and add trusted Smart DNS hosts. Save your changes.
 5. Tap **Connect**, review the DNS disclosure and approve Android’s VPN request. Allow notifications to access **Stop** from the notification. A VPN key icon is expected.
 6. Look for **DNS is active** and open a site. The query counter tracks DNS requests handled by UniDNS. Cached names and apps using their own encrypted DNS may bypass the counter.
-7. Tap **Stop** to return to Android networking or change providers.
+7. Tap **Stop** to return to Android networking. You can also use **Edit** while connected. Saving resets the local DNS session and runs a new health check.
 
 For startup after a reboot, Android’s **Always-on VPN** setting can start UniDNS on supported devices. Keep lockdown off so ordinary traffic can still travel directly. Disable Always-on before stopping permanently.
 
@@ -43,9 +43,20 @@ Example format using reserved placeholders only: `primary.example, backup.exampl
 | Claude | `claude.ai`, `claude.com`, `anthropic.com` |
 | Gemini | `gemini.google.com` |
 
-Only these lookups go to the optional hosts. UniDNS tries the next host on failure, then uses ordinary DNS. A Smart DNS provider can return a proxy address for a selected service. That connection may pass through the provider. Only add providers you trust. Other domains, including third-party sign-in pages, follow the ordinary DNS route.
+By default only the listed domain groups use the optional hosts. UniDNS tries the next host on failure, then uses ordinary DNS. A Smart DNS provider can return a proxy address for a selected service. That connection may pass through the provider. Only add providers you trust. Other domains, including third-party sign-in pages, follow the ordinary DNS route.
 
-**Check** makes an unauthenticated HTTPS HEAD request to the three public sites through the selected resolver path. HTTP 200–399 means a response or redirect. HTTP 403, 405 or 429 can reflect site policy, unsupported HEAD requests or rate limits. No response can indicate a DNS, network or TLS error. These checks do not log in, send prompts, verify account eligibility or trigger a switch based on HTTP status.
+### Gemini on Android
+
+The public Gemini website and the Android app can use different hosts. A website response does not test the Android app. To try the mobile rules on a trusted network:
+
+1. Keep Android Private DNS on **Automatic**. Open **Edit** in UniDNS. Select a trusted hostname, or type your own. The four quick options are independent third-party services. UniDNS never enables one without your selection or imports it from Android. A provider can support DNS-over-TLS without supporting Gemini.
+2. Enable **Gemini on Android** and **Save**. This optional rule sends only these additional exact hostnames to the selected providers: `proactivebackend-pa.googleapis.com`, `assistant-s3-pa.googleapis.com`, `assistantfrontend-pa.googleapis.com` and `generativelanguage.googleapis.com`. It does not cover all Google APIs. The list is experimental and may change.
+3. Connect, open the Gemini app and return to UniDNS. The mobile section shows the resolver for the latest matching DNS lookup observed on the virtual interface. Other Google apps may use the same hosts. UniDNS does not identify which app issued the request or record its contents. A cached connection, another hostname or an app-specific resolver can leave this field empty.
+4. **Public fallback** means a Smart DNS answer was unavailable for that lookup. A Smart DNS name identifies the responding resolver, without verifying proxy behavior or eligibility. If a provider answers DNS but the service refuses access, try another provider you trust as the first entry. DNS changes cannot guarantee access. Check [Google’s availability list](https://support.google.com/gemini/answer/14579026) for device, account and regional requirements.
+
+### Website checks
+
+Each website has its own DNS result. **Check** makes an unauthenticated HTTPS HEAD request to the three public sites through the selected resolver path. HTTP 200–399 means a response or redirect. HTTP 403, 405 or 429 can reflect site policy, unsupported HEAD requests or rate limits. No response can indicate a DNS, network or TLS error. These checks do not log in, send prompts, verify account eligibility or trigger a switch based on HTTP status.
 
 ## Privacy and alpha limitations
 

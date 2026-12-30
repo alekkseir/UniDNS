@@ -24,7 +24,7 @@ enum class Provider(val title: String, val host: String, val ip: String, val v6:
 
 private val dnsType = "application/dns-message".toMediaType()
 
-class Upstreams(private val network: Network, preferred: Provider, hosts: List<String>) {
+class Upstreams(private val network: Network, preferred: Provider, hosts: List<String>, mobile: Boolean) {
     // All outbound sockets are bound to a non-VPN network, including bootstrap DNS.
     private val base = OkHttpClient.Builder()
         .socketFactory(network.socketFactory)
@@ -55,11 +55,23 @@ class Upstreams(private val network: Network, preferred: Provider, hosts: List<S
                 }
             }
         },
-        hosts.map { host -> Resolver(host) { dot(host, it) } }
+        hosts.map { host -> Resolver(host) { dot(host, it) } }, mobile
     )
 
     private fun dot(host: String, data: ByteArray): ByteArray {
-        val ip = network.getAllByName(host).first()
+        val ips = network.getAllByName(host).distinctBy { it.address.size }
+        var error: Exception? = null
+        for (ip in ips) {
+            try {
+                return dotAt(host, ip, data)
+            } catch (e: java.io.IOException) {
+                error = e
+            }
+        }
+        throw error ?: java.net.UnknownHostException(host)
+    }
+
+    private fun dotAt(host: String, ip: InetAddress, data: ByteArray): ByteArray {
         network.socketFactory.createSocket().use { raw ->
             raw.connect(InetSocketAddress(ip, 853), 1500)
             val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
@@ -82,8 +94,13 @@ class Upstreams(private val network: Network, preferred: Provider, hosts: List<S
     }
 
     // Only on explicit request. No cookies, credentials, response body or redirect chains.
-    fun check(host: String): Int {
-        val result = requireNotNull(router.resolve(Wire.query(host)))
+    fun check(host: String): SiteCheck {
+        val result = router.resolve(Wire.query(host)) ?: return SiteCheck("", false)
+        val code = runCatching { httpCode(host, result) }.getOrNull()
+        return SiteCheck(result.source, result.smart, code)
+    }
+
+    private fun httpCode(host: String, result: Answer): Int {
         val addresses = Message(result.data).getSection(Section.ANSWER)
             .filterIsInstance<ARecord>().map { it.address }.filterNot {
                 it.isAnyLocalAddress || it.isLoopbackAddress || it.isLinkLocalAddress ||
