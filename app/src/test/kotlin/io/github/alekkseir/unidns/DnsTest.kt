@@ -68,6 +68,61 @@ class DnsTest {
         assertEquals("first", r.resolve(aaaa)?.source)
     }
 
+    private val aiList = listOf(Resolver("first") { answer(it) }, Resolver("second") { answer(it) })
+
+    @Test fun pinSelectsGeminiOnlyAndDoesNotInflateSwitchCount() {
+        val router = Router(listOf(good), aiList, true, GeminiPolicy("second"))
+        repeat(2) {
+            assertEquals("first", router.resolve(smart)?.source)
+            assertEquals("second", router.resolve(Wire.query("gemini.google.com"))?.source)
+            assertEquals("first", router.resolve(Wire.query("claude.ai"))?.source)
+            for (host in mobileHosts) assertEquals("second", router.resolve(Wire.query(host))?.source)
+            assertEquals("regular", router.resolve(regular)?.source)
+            assertEquals("regular", router.resolve(Wire.query("accounts.google.com"))?.source)
+            assertEquals("regular", router.resolve(Wire.query("gemini.google.com.example.org"))?.source)
+        }
+        assertEquals(0, router.switches.get())
+    }
+
+    @Test fun staleOrDisabledPolicyNeverSendsOrdinaryLookupsToCustomServers() {
+        for (router in listOf(
+            Router(listOf(good), aiList, false, GeminiPolicy("first", true)),
+            Router(listOf(good), aiList, true, GeminiPolicy("removed", true)),
+            Router(listOf(good), aiList, true, GeminiPolicy("", true))
+        )) {
+            assertEquals(GeminiPolicy(), router.policy)
+            assertEquals("regular", router.resolve(regular)?.source)
+        }
+    }
+
+    @Test fun extendedModeKeepsHealthProbesAndOtherAiSeparate() {
+        val router = Router(listOf(good), aiList, true, GeminiPolicy("second", true))
+        assertEquals("second", router.resolve(regular)?.source)
+        assertEquals("regular", router.resolve(regular, probe = true)?.source)
+        assertEquals("first", router.resolve(smart)?.source)
+        assertEquals("first", router.resolve(Wire.query("api.anthropic.com"))?.source)
+        assertEquals("second", router.resolve(Wire.query("gemini.google.com"))?.source)
+    }
+
+    @Test fun pinnedFailureUsesPublicRescueAndLeavesOtherServicesAlone() {
+        val list = listOf(broken, aiList[0])
+        val router = Router(listOf(good), list, true, GeminiPolicy("broken", true))
+        assertEquals("regular", router.resolve(Wire.query("gemini.google.com"))?.source)
+        assertEquals("regular", router.resolve(regular)?.source)
+        assertEquals("first", router.resolve(smart)?.source)
+        assertEquals("first", router.resolve(Wire.query("claude.ai"))?.source)
+    }
+
+    @Test fun cooldownIsScopedToTheAffectedGroup() {
+        val custom = Resolver("one") {
+            if (isMobileHost(Message(it).question.name.toString())) error("timeout")
+            answer(it)
+        }
+        val router = Router(listOf(good), listOf(custom), true, GeminiPolicy("one"))
+        assertEquals("regular", router.resolve(Wire.query(mobileHosts.first()))?.source)
+        assertEquals("one", router.resolve(smart)?.source)
+    }
+
     @Test fun smartNeverReceivesUnrelatedNames() {
         var calls = 0
         val router = Router(listOf(good), listOf(Resolver("smart") { calls++; answer(it) }))

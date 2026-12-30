@@ -36,13 +36,24 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
+// Dialog windows can install their own device-locale context. Carry the
+// in-app language across those windows independently of LocalContext.
+private val LocalStrings = staticCompositionLocalOf<android.content.res.Resources> {
+    error("Missing localized resources")
+}
+
+@Composable
+private fun tr(id: Int, vararg args: Any): String {
+    val strings = LocalStrings.current
+    return if (args.isEmpty()) strings.getString(id) else strings.getString(id, *args)
+}
 
 private val Night = Color(0xFF0C111D)
 private val Panel = Color(0xFF171F30)
@@ -86,13 +97,27 @@ class MainActivity : ComponentActivity() {
             var primary by remember { mutableStateOf(Provider.valueOf(prefs.getString("provider", Provider.CLOUDFLARE.name)!!)) }
             var mobile by remember { mutableStateOf(prefs.getBoolean("mobile", false)) }
             var hosts by remember { mutableStateOf(prefs.getString("hosts", "")!!) }
-            CompositionLocalProvider(LocalContext provides ctx, LocalConfiguration provides ctx.resources.configuration) {
+            var gemini by remember { mutableStateOf(geminiPolicy().validated(parseHosts(hosts), mobile)) }
+            var routing by rememberSaveable { mutableStateOf(false) }
+            fun persistPolicy(next: GeminiPolicy) {
+                gemini = next
+                prefs.edit {
+                    putString("geminiHost", next.host)
+                    putBoolean("geminiExtended", next.extended)
+                }
+                if (state.running) startService(service(DnsService.RELOAD))
+            }
+            CompositionLocalProvider(
+                LocalStrings provides ctx.resources,
+                LocalContext provides ctx,
+                LocalConfiguration provides ctx.resources.configuration
+            ) {
                 MaterialTheme(colorScheme = darkColorScheme(
                     primary = Mint, onPrimary = Night, secondary = Violet, background = Night,
                     surface = Panel, onSurface = Color.White, surfaceContainerHigh = Panel
                 )) {
                     Surface(Modifier.fillMaxSize(), color = Night) {
-                        Dashboard(state, lang, primary, hosts, mobile, denied, change = {
+                        Dashboard(state, lang, primary, hosts, mobile, denied, gemini, { routing = true }, change = {
                             lang = it
                             prefs.edit { putString("lang", it) }
                             if (state.running) startService(service(DnsService.LANGUAGE))
@@ -104,7 +129,9 @@ class MainActivity : ComponentActivity() {
                     if (consent) AlertDialog(
                         onDismissRequest = { consent = false },
                         title = { Text(tr(R.string.consent)) },
-                        text = { Text(tr(R.string.notice)) },
+                        text = {
+                            Text(if (gemini.extended) tr(R.string.wide_notice, gemini.host) else tr(R.string.notice))
+                        },
                         dismissButton = { TextButton({ consent = false }) { Text(tr(R.string.cancel)) } },
                         confirmButton = { Button({
                             consent = false
@@ -113,6 +140,10 @@ class MainActivity : ComponentActivity() {
                             else prepareDns()
                         }) { Text(tr(R.string.connect)) } }
                     )
+                    if (routing) GeminiEditor(parseHosts(hosts), gemini, { routing = false }) {
+                        persistPolicy(it)
+                        routing = false
+                    }
                     if (editor) Editor(primary, hosts, mobile, { editor = false }) { p, h, m ->
                         mobile = m
                         primary = p
@@ -122,7 +153,7 @@ class MainActivity : ComponentActivity() {
                             putString("hosts", h)
                             putBoolean("mobile", m)
                         }
-                        if (state.running) startService(service(DnsService.RELOAD))
+                        persistPolicy(gemini.validated(parseHosts(h), m))
                         editor = false
                     }
                 }
@@ -134,6 +165,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun Dashboard(
     state: Status, lang: String, primary: Provider, hosts: String, mobile: Boolean, denied: Boolean,
+    gemini: GeminiPolicy, chooseGemini: () -> Unit,
     change: (String) -> Unit, toggle: () -> Unit, edit: () -> Unit, check: () -> Unit
 ) {
     val live = state.phase == Phase.ACTIVE
@@ -191,7 +223,7 @@ private fun Dashboard(
         Block {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Note(tr(if (live) R.string.dns else R.string.provider))
+                    Note(tr(if (gemini.extended) R.string.public_backup else if (live) R.string.dns else R.string.provider))
                     Text(state.dns.ifBlank { primary.title }, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                 }
                 TextButton(edit) { Text(tr(R.string.edit)) }
@@ -215,6 +247,15 @@ private fun Dashboard(
                 }
             }
             Text(tr(R.string.mobile), fontWeight = FontWeight.SemiBold)
+            if (mobile && hosts.isNotEmpty()) {
+                Note(tr(R.string.gemini_pref, gemini.host.ifEmpty { tr(R.string.shared_order) }))
+                if (gemini.extended) {
+                    Text(tr(R.string.wide_active, gemini.host), color = Peach, fontSize = 14.sp)
+                    if (live) Note(tr(R.string.wide_count, state.extendedQueries, state.extendedFallbacks))
+                }
+                OutlinedButton(chooseGemini) { Text(tr(R.string.gemini_choose)) }
+                if (live) Note(tr(R.string.target_count, state.mobileQueries))
+            }
             val last = state.lastMobile
             when {
                 !mobile || hosts.isEmpty() -> Note(tr(R.string.mobile_off))
@@ -343,4 +384,56 @@ private fun PreviousExit() {
         }
         Note(tr(label, DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(timestamp))))
     }
+}
+
+@Composable
+private fun GeminiEditor(
+    hosts: List<String>, initial: GeminiPolicy, dismiss: () -> Unit, save: (GeminiPolicy) -> Unit
+) {
+    var selected by rememberSaveable { mutableStateOf(initial.host) }
+    var extended by rememberSaveable { mutableStateOf(initial.extended) }
+    var confirm by rememberSaveable { mutableStateOf(false) }
+    if (confirm) {
+        AlertDialog(onDismissRequest = { confirm = false },
+            title = { Text(tr(R.string.wide_title)) },
+            text = { Text(tr(R.string.wide_warning, selected), Modifier.verticalScroll(rememberScrollState())) },
+            confirmButton = { Button({ save(GeminiPolicy(selected, true)) }) { Text(tr(R.string.wide_yes)) } },
+            dismissButton = { TextButton({ confirm = false }) { Text(tr(R.string.cancel)) } })
+        return
+    }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text(tr(R.string.gemini_choose)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Note(tr(R.string.gemini_help))
+                (listOf("") + hosts).forEach { host ->
+                    val choose = {
+                        if (selected != host) extended = false
+                        selected = host
+                    }
+                    Row(Modifier.fillMaxWidth().clickable(onClick = choose),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected == host, onClick = choose)
+                        Text(host.ifEmpty { tr(R.string.shared_order) }, fontSize = 15.sp)
+                    }
+                }
+                if (selected.isNotEmpty()) {
+                    HorizontalDivider()
+                    val label = tr(R.string.wide_title)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                        Switch(checked = extended, onCheckedChange = { extended = it },
+                            modifier = Modifier.semantics { contentDescription = label })
+                    }
+                    Note(tr(R.string.wide_hint))
+                }
+            }
+        },
+        confirmButton = { Button({
+            if (extended && (!initial.extended || selected != initial.host)) confirm = true
+            else save(GeminiPolicy(selected, extended))
+        }) { Text(tr(R.string.save)) } },
+        dismissButton = { TextButton(dismiss) { Text(tr(R.string.cancel)) } }
+    )
 }

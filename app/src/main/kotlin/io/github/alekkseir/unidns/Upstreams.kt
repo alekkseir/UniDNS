@@ -24,7 +24,7 @@ enum class Provider(val title: String, val host: String, val ip: String, val v6:
 
 private val dnsType = "application/dns-message".toMediaType()
 
-class Upstreams(private val network: Network, preferred: Provider, hosts: List<String>, mobile: Boolean) {
+class Upstreams(private val network: Network, preferred: Provider, hosts: List<String>, mobile: Boolean, policy: GeminiPolicy) {
     // All outbound sockets are bound to a non-VPN network, including bootstrap DNS.
     private val base = OkHttpClient.Builder()
         .socketFactory(network.socketFactory)
@@ -55,7 +55,7 @@ class Upstreams(private val network: Network, preferred: Provider, hosts: List<S
                 }
             }
         },
-        hosts.map { host -> Resolver(host) { dot(host, it) } }, mobile
+        hosts.map { host -> Resolver(host) { dot(host, it) } }, mobile, policy
     )
 
     private fun dot(host: String, data: ByteArray): ByteArray {

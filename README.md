@@ -1,6 +1,6 @@
 # UniDNS
 
-**Automatic DNS failover for Android 9 and later** · 0.1.2-alpha · English / Russian
+**Automatic DNS failover for Android 9 and later** · 0.1.3-alpha · English / Russian
 
 UniDNS keeps a backup DNS resolver ready on Wi-Fi and mobile data. If a resolver stops answering, the app tries another provider. If both public resolvers fail, it closes the local VPN interface so Android can use the network’s own DNS while UniDNS checks for recovery.
 
@@ -29,7 +29,7 @@ Starting with 0.1.2, Android 11 and newer can show a previous crash or applicati
 | Situation | What UniDNS does |
 | --- | --- |
 | Start or network change | Waits for a validated non-VPN network and checks an A record for `example.com` before opening the DNS route. |
-| Ordinary lookup | Sends a DNS-over-HTTPS POST to Cloudflare or Google. The other provider serves as backup. |
+| Ordinary lookup in default mode | Sends a DNS-over-HTTPS POST to Cloudflare or Google. The other provider serves as backup. |
 | Resolver error | Tries the next provider and places the failed endpoint on a 30-second cooldown. A normal “name does not exist” reply is valid. |
 | Public DNS outage | Rechecks the public resolvers, removes the VPN interface on failed health checks and retries about every 15 seconds. Android’s fallback DNS may be unencrypted. |
 | Normal operation | Checks public DNS about once per minute and requests an earlier check when a lookup exhausts the pool. |
@@ -49,7 +49,7 @@ Example format using reserved placeholders only: `primary.example, backup.exampl
 | Claude | `claude.ai`, `claude.com`, `anthropic.com` |
 | Gemini | `gemini.google.com` |
 
-By default only the listed domain groups use the optional hosts. UniDNS tries the next host on failure, then uses ordinary DNS. A Smart DNS provider can return a proxy address for a selected service. That connection may pass through the provider. Only add providers you trust. Other domains, including third-party sign-in pages, follow the ordinary DNS route.
+By default only the listed domain groups use the optional hosts. UniDNS tries the next host on failure, then uses ordinary DNS. A Smart DNS provider can return a proxy address for a selected service. That connection may pass through the provider. Only add providers you trust. Other domains, including third-party sign-in pages, follow the ordinary DNS route unless you explicitly enable extended mode.
 
 ### Gemini on Android
 
@@ -57,8 +57,22 @@ The public Gemini website and the Android app can use different hosts. A website
 
 1. Keep Android Private DNS on **Automatic**. Open **Edit** in UniDNS. Select a trusted hostname, or type your own. The four quick options are independent third-party services. UniDNS never enables one without your selection or imports it from Android. A provider can support DNS-over-TLS without supporting Gemini.
 2. Enable **Gemini on Android** and **Save**. This optional rule sends only these additional exact hostnames to the selected providers: `proactivebackend-pa.googleapis.com`, `assistant-s3-pa.googleapis.com`, `assistantfrontend-pa.googleapis.com` and `generativelanguage.googleapis.com`. It does not cover all Google APIs. The list is experimental and may change.
-3. Connect, open the Gemini app and return to UniDNS. The mobile section shows the resolver for the latest matching DNS lookup observed on the virtual interface. Other Google apps may use the same hosts. UniDNS does not identify which app issued the request or record its contents. A cached connection, another hostname or an app-specific resolver can leave this field empty.
-4. **Public fallback** means a Smart DNS answer was unavailable for that lookup. A Smart DNS name identifies the responding resolver, without verifying proxy behavior or eligibility. If a provider answers DNS but the service refuses access, try another provider you trust as the first entry. DNS changes cannot guarantee access. Check [Google’s availability list](https://support.google.com/gemini/answer/14579026) for device, account and regional requirements.
+3. On the dashboard choose **DNS for Gemini**. Select a trusted resolver that already works for you in Android Private DNS. Leave **Extended DNS mode** off for the first test. Save, wait for **DNS is active**, reopen Gemini and send a short message. Your selection affects the Gemini website and the four API hosts only. ChatGPT and Claude keep the original priority list. Choose **Use AI list order** to restore the previous behavior.
+4. Return to UniDNS. The device counter covers DNS lookups for the Gemini site and the mobile API hosts. The separate **Check** button does not increment it. Other apps can query those names too. Zero means no matching lookup was seen in this session. Apps can reuse cached connections, use other domains or resolve names independently.
+5. The latest lookup shows the resolver that answered. A pinned host falls back to public DNS on DNS failure instead of silently trying another Smart DNS host. Without a pin, the AI list is tried in order. A successful DNS answer does not establish that the account or service is accessible. See [Google’s explanation of code 1060](https://support.google.com/gemini/answer/18647528) and [mobile availability](https://support.google.com/gemini/answer/14579026).
+
+### Optional comparison with Android Private DNS
+
+If Gemini works with a particular system Private DNS host but fails in selective mode, open **DNS for Gemini**, select that host and turn on **Extended DNS mode**. Confirm the disclosure only if you trust this provider with the domain names of other apps and sites. The provider may proxy connections. This option stays active across restarts. Turn the switch off and save to return to selective mode. Removing the host or disabling mobile rules also clears this option.
+
+| Lookup | Selective mode with a pin | Extended mode |
+| --- | --- | --- |
+| Gemini website and listed APIs | Pinned host | Pinned host |
+| ChatGPT and Claude | Original AI list | Original AI list |
+| Other device lookups seen by UniDNS | Public DNS | Pinned host |
+| Health checks and emergency fallback | Public DNS | Public DNS |
+
+The extended counter includes requests from unrelated apps. UniDNS never attributes a lookup to a specific app. This comparison still uses a local VPN, with the transport and caching limits below. It does not exactly reproduce Android Private DNS. DNS changes cannot guarantee a change in regional availability.
 
 ### Website checks
 

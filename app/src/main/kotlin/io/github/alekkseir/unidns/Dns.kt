@@ -16,7 +16,7 @@ private val smartSuffixes = services.values + listOf(
 )
 
 // Exact names only. Some of these APIs are shared with Google Assistant.
-// Never send all of googleapis.com, Google sign-in or search to a custom resolver.
+// In selective mode, Google search and sign-in stay on ordinary DNS.
 internal val mobileHosts = setOf(
     "proactivebackend-pa.googleapis.com",
     "assistant-s3-pa.googleapis.com",
@@ -30,6 +30,26 @@ fun isSmartDomain(name: String, mobile: Boolean = false): Boolean {
     val host = name.lowercase().trimEnd('.')
     if (mobile && isMobileHost(host)) return true
     return smartSuffixes.any { host == it || host.endsWith(".$it") }
+}
+
+// Only a previously selected DoT host can be assigned. Removing it also revokes
+// permission for broader DNS coverage, including when restoring stale preferences.
+data class GeminiPolicy(val host: String = "", val extended: Boolean = false) {
+    fun validated(allowed: List<String>, enabled: Boolean): GeminiPolicy =
+        if (enabled && host.isNotEmpty() && host in allowed) this else GeminiPolicy()
+}
+
+internal enum class Group { PUBLIC, AI, GEMINI, OTHER }
+
+internal fun groupFor(name: String, mobile: Boolean, extended: Boolean): Group {
+    val host = name.lowercase().trimEnd('.')
+    return when {
+        host == "gemini.google.com" || host.endsWith(".gemini.google.com") -> Group.GEMINI
+        mobile && isMobileHost(host) -> Group.GEMINI
+        isSmartDomain(host) -> Group.AI
+        mobile && extended -> Group.OTHER
+        else -> Group.PUBLIC
+    }
 }
 
 fun parseHosts(input: String): List<String> {
@@ -83,38 +103,57 @@ class Router(
     private val regular: List<Resolver>,
     private val smart: List<Resolver>,
     private val mobile: Boolean = false,
+    policy: GeminiPolicy = GeminiPolicy(),
     private val now: () -> Long = { System.nanoTime() / 1_000_000 }
 ) {
-    private val retryAt = ConcurrentHashMap<String, Long>()
+    val policy = policy.validated(smart.map { it.name }, mobile)
+    private val selected = smart.filter { it.name == this.policy.host }
+    private val gemini = selected.ifEmpty { smart }
+    private val retryAt = ConcurrentHashMap<Pair<Group, String>, Long>()
     val current = AtomicReference("")
     val special = AtomicReference("")
+    private val geminiCurrent = AtomicReference("")
+    private val otherCurrent = AtomicReference("")
     val switches = AtomicInteger()
     @Volatile var smartFallback = false
         private set
 
-    // A failed Smart DNS must never take ordinary sites down with it.
+    internal fun group(name: String) = groupFor(name, mobile, policy.extended)
+
+    // Health probes always validate the public rescue path. Keep cooldowns and switch
+    // counters independent so a Gemini outage cannot sideline the ChatGPT resolver.
     fun resolve(bytes: ByteArray, probe: Boolean = false): Answer? {
         val q = Wire.request(bytes)
-        val ai = !probe && smart.isNotEmpty() && isSmartDomain(q.question.name.toString(), mobile)
-        if (ai) {
-            attempt(smart, bytes, q, true, false)?.let {
-                smartFallback = false
-                return it
-            }
-            smartFallback = true
-            special.set("")
+        val route = if (probe) Group.PUBLIC else group(q.question.name.toString())
+        val pool = when (route) {
+            Group.GEMINI -> gemini
+            Group.AI -> smart
+            Group.OTHER -> selected
+            Group.PUBLIC -> emptyList()
         }
-        return attempt(regular, bytes, q, false, probe)
+        if (pool.isNotEmpty()) {
+            val result = attempt(pool, bytes, q, route, false)
+            if (route == Group.AI || route == Group.GEMINI) smartFallback = result == null
+            if (result != null) return result
+        }
+        return attempt(regular, bytes, q, Group.PUBLIC, probe)
     }
 
     private fun attempt(
-        pool: List<Resolver>, bytes: ByteArray, q: Message, ai: Boolean, probe: Boolean
+        pool: List<Resolver>, bytes: ByteArray, q: Message, group: Group, probe: Boolean
     ): Answer? {
-        val active = if (ai) special else current
+        val ai = group == Group.AI || group == Group.GEMINI
+        val active = when (group) {
+            Group.PUBLIC -> current
+            Group.AI -> special
+            Group.GEMINI -> geminiCurrent
+            Group.OTHER -> otherCurrent
+        }
         val time = now()
-        val ready = pool.filter { (retryAt[it.name] ?: 0L) <= time }
+        val ready = pool.filter { (retryAt[group to it.name] ?: Long.MIN_VALUE) <= time }
         val choices = if (ready.isEmpty() && probe) pool else ready
         for (resolver in choices) {
+            val key = group to resolver.name
             try {
                 val data = resolver.exchange(bytes)
                 val response = Wire.valid(q, data)
@@ -123,12 +162,12 @@ class Router(
                 // Some resolvers intentionally omit AAAA. Do not retry those over public DNS.
                 if (ai && q.question.type == Type.A &&
                     response.getSection(Section.ANSWER).none { it is ARecord || it is CNAMERecord }) continue
-                retryAt.remove(resolver.name)
+                retryAt.remove(key)
                 val before = active.getAndSet(resolver.name)
                 if (before.isNotEmpty() && before != resolver.name) switches.incrementAndGet()
-                return Answer(resolver.name, data, ai)
+                return Answer(resolver.name, data, group != Group.PUBLIC)
             } catch (_: Exception) {
-                retryAt[resolver.name] = now() + 30_000L
+                retryAt[key] = now() + 30_000L
             }
         }
         return null

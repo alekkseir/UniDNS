@@ -27,10 +27,15 @@ fun Context.localized(lang: String): Context = createConfigurationContext(
     Configuration(resources.configuration).apply { setLocale(Locale.forLanguageTag(lang)) }
 )
 
+fun Context.geminiPolicy() = GeminiPolicy(
+    prefs.getString("geminiHost", "").orEmpty(), prefs.getBoolean("geminiExtended", false)
+)
+
 enum class Phase { OFF, WAITING, CHECKING, ACTIVE, FALLBACK, ERROR, PRIVATE }
 data class Status(
     val phase: Phase = Phase.OFF, val dns: String = "", val smart: String = "",
     val queries: Int = 0, val switches: Int = 0, val checking: Boolean = false,
+    val mobileQueries: Int = 0, val extendedQueries: Int = 0, val extendedFallbacks: Int = 0,
     val codes: Map<String, SiteCheck> = emptyMap(), val lastMobile: MobileRoute? = null, val smartFallback: Boolean = false
 ) {
     val running get() = phase != Phase.OFF && phase != Phase.ERROR
@@ -157,7 +162,7 @@ class DnsService : VpnService() {
         network = next
         val preferred = Provider.valueOf(prefs.getString("provider", Provider.CLOUDFLARE.name)!!)
         val u = Upstreams(next, preferred, parseHosts(prefs.getString("hosts", "")!!),
-            prefs.getBoolean("mobile", false))
+            prefs.getBoolean("mobile", false), geminiPolicy())
         session = u
         update(Status(Phase.CHECKING))
         health = scope.launch {
@@ -256,13 +261,17 @@ class DnsService : VpnService() {
                             synchronized(output) {
                                 if (fd.fileDescriptor.valid()) output.write(packet.response(bytes))
                             }
-                            val mobile = isMobileHost(q.question.name.toString())
+                            val group = u.router.group(q.question.name.toString())
                             withContext(Dispatchers.Main) {
                                 if (fd === tunnel) {
                                     count.incrementAndGet()
-                                    if (mobile) {
+                                    val snapshot = status.value
+                                    if (group == Group.GEMINI) {
                                         val last = MobileRoute(result?.source.orEmpty(), result?.smart == true)
-                                        update(status.value.copy(lastMobile = last))
+                                        update(snapshot.copy(lastMobile = last, mobileQueries = snapshot.mobileQueries + 1))
+                                    } else if (group == Group.OTHER) {
+                                        update(snapshot.copy(extendedQueries = snapshot.extendedQueries + 1,
+                                            extendedFallbacks = snapshot.extendedFallbacks + if (result?.smart == true) 0 else 1))
                                     }
                                     report(u)
                                 }

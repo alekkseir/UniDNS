@@ -26,6 +26,7 @@
     <string name="cancel">Cancel</string>
     <string name="settings">DNS settings</string>
     <string name="edit">Edit</string>
+    <string name="wide_notice">UniDNS replaces any other VPN in this profile. Extended mode also sends ordinary DNS lookups to %1$s. Cloudflare and Google provide backup over HTTPS. If both fail, Android DNS may be unencrypted. Keep “Block connections without VPN” off.</string>
     <string name="notice">UniDNS uses a local VPN for DNS. Android will disconnect another VPN in this profile. Ordinary queries go to Cloudflare or Google over HTTPS. If both fail, Android DNS resumes and may be unencrypted. Keep “Block connections without VPN” off.</string>
     <string name="consent">Before connecting</string>
     <string name="denied">VPN permission was not granted.</string>
@@ -41,7 +42,6 @@
     <string name="smart_failed">Last AI lookup used a fallback or failed. Check each website below.</string>
     <string name="mobile">Gemini on Android</string>
     <string name="mobile_off">Extra Smart DNS rules are off. Enable them in Edit after adding a server.</string>
-    <string name="mobile_wait">Open Gemini, then return here. No matching DNS query seen yet. Cached connections may skip DNS.</string>
     <string name="last_dns">Latest matching lookup · %1$s</string>
     <string name="dns_error">DNS failed</string>
     <string name="web_reply">Site replied · %1$d</string>
@@ -53,4 +53,17 @@
     <string name="mobile_disclosure">Also use Smart DNS for four Google API hosts associated with Gemini and Assistant. Other apps can use these hosts. This cannot confirm access.</string>
     <string name="last_anr">Android recorded an earlier freeze (ANR) on %1$s.</string>
     <string name="last_crash">Android recorded an earlier crash on %1$s.</string>
+    <string name="public_backup">Public backup</string>
+    <string name="gemini_pref">DNS priority · %1$s</string>
+    <string name="shared_order">Use AI list order</string>
+    <string name="gemini_choose">DNS for Gemini</string>
+    <string name="gemini_help">Choose a server for Gemini web and Android. If it fails, UniDNS uses public DNS. ChatGPT and Claude keep their current order.</string>
+    <string name="wide_title">Extended DNS mode</string>
+    <string name="wide_hint">Try only if Gemini works with this server in Android Private DNS. Extends DNS handling to other apps and sites.</string>
+    <string name="wide_warning">While UniDNS is running, %1$s will also receive DNS queries from other apps, including domains of sites you visit. The provider may proxy connections. ChatGPT and Claude keep their existing rules. The setting stays on until you disable it. Only continue if you trust this provider.</string>
+    <string name="wide_yes">Enable</string>
+    <string name="wide_active">Extended mode · Other lookups also go to %1$s</string>
+    <string name="wide_count">Other lookups · %1$d, fallback or failure · %2$d</string>
+    <string name="target_count">Gemini site and API lookups from the device · %1$d</string>
+    <string name="mobile_wait">Open Gemini and come back. No matching DNS lookup observed yet. Cached connections or other domains can skip these rules.</string>
 </resources>
