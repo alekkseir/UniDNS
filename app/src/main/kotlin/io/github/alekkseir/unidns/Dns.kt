@@ -17,7 +17,9 @@ private val smartSuffixes = services.values + listOf(
 
 // Exact names only. Some of these APIs are shared with Google Assistant.
 // In selective mode, Google search and sign-in stay on ordinary DNS.
+internal const val ROBIN_HOST = "robinfrontend-pa.googleapis.com"
 internal val mobileHosts = setOf(
+    ROBIN_HOST,
     "proactivebackend-pa.googleapis.com",
     "assistant-s3-pa.googleapis.com",
     "assistantfrontend-pa.googleapis.com",
@@ -98,6 +100,27 @@ data class Answer(val source: String, val data: ByteArray, val smart: Boolean)
 
 data class SiteCheck(val source: String, val smart: Boolean, val code: Int? = null)
 data class MobileRoute(val source: String, val smart: Boolean)
+
+// Only retain the resolver and record status for one fixed endpoint. A late
+// empty AAAA response must not obscure the outcome of an earlier IPv4 lookup.
+data class AddressResult(val route: MobileRoute, val hasAddress: Boolean)
+
+data class RobinStatus(
+    val count: Int = 0,
+    val ipv4: AddressResult? = null,
+    val ipv6: AddressResult? = null
+) {
+    fun observe(query: Message, answer: Answer?): RobinStatus {
+        if (!query.question.name.toString(true).equals(ROBIN_HOST, ignoreCase = true)) return this
+        val type = query.question.type
+        val next = copy(count = count + 1)
+        if (type != Type.A && type != Type.AAAA) return next
+        val route = MobileRoute(answer?.source.orEmpty(), answer?.smart == true)
+        val found = answer != null && Message(answer.data).getSection(Section.ANSWER).any { it.type == type }
+        val record = AddressResult(route, found)
+        return if (type == Type.A) next.copy(ipv4 = record) else next.copy(ipv6 = record)
+    }
+}
 
 class Router(
     private val regular: List<Resolver>,

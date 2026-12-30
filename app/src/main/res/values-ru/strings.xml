@@ -50,7 +50,7 @@
     <string name="route_standard">Обычный DNS · %1$s</string>
     <string name="route_backup">Резервный DNS · %1$s</string>
     <string name="presets">Выбирай только доверенные серверы в порядке приоритета. Доступность не гарантируется.</string>
-    <string name="mobile_disclosure">Направлять через Smart DNS запросы к четырём адресам Google API, связанным с Gemini и Ассистентом. Их могут использовать и другие приложения. Доступ не гарантирован.</string>
+    <string name="mobile_disclosure">Направлять через Smart DNS запросы к пяти адресам Google API, связанным с Gemini и Ассистентом. Их могут использовать и другие приложения. Доступ не гарантирован.</string>
     <string name="last_anr">Android зафиксировал зависание (ANR) %1$s.</string>
     <string name="last_crash">Android зафиксировал сбой приложения %1$s.</string>
     <string name="public_backup">Резервный DNS</string>
@@ -64,6 +64,9 @@
     <string name="wide_yes">Включить</string>
     <string name="wide_active">Расширенный режим · Другие запросы тоже идут через %1$s</string>
     <string name="wide_count">Другие запросы · %1$d, резерв или сбой · %2$d</string>
+    <string name="robin_count">API Android (Robin) · запросов %1$d</string>
+    <string name="robin_wait">Запросов с устройства пока нет. Заново открой Gemini и отправь сообщение. Проверка сайтов здесь не учитывается.</string>
+    <string name="no_address"> · без адреса</string>
     <string name="target_count">Запросы устройства к сайту и API Gemini · %1$d</string>
     <string name="mobile_wait">Открой Gemini и вернись сюда. Подходящих запросов пока нет. Возможен кеш или другой домен.</string>
 </resources>

@@ -36,6 +36,7 @@ data class Status(
     val phase: Phase = Phase.OFF, val dns: String = "", val smart: String = "",
     val queries: Int = 0, val switches: Int = 0, val checking: Boolean = false,
     val mobileQueries: Int = 0, val extendedQueries: Int = 0, val extendedFallbacks: Int = 0,
+    val robin: RobinStatus = RobinStatus(),
     val codes: Map<String, SiteCheck> = emptyMap(), val lastMobile: MobileRoute? = null, val smartFallback: Boolean = false
 ) {
     val running get() = phase != Phase.OFF && phase != Phase.ERROR
@@ -254,10 +255,10 @@ class DnsService : VpnService() {
                     scope.launch(Dispatchers.IO) {
                         try {
                             val q = Wire.request(packet.query)
-                            val result = u.router.resolve(packet.query)
+                            val result = u.router.resolve(packet.query)?.takeIf { it.data.size <= Packet.MTU - 28 }
                             if (tunnel !== fd) return@launch
                             if (result == null) urgent.trySend(Unit)
-                            val bytes = result?.data?.takeIf { it.size <= Packet.MTU - 28 } ?: Wire.failure(q)
+                            val bytes = result?.data ?: Wire.failure(q)
                             synchronized(output) {
                                 if (fd.fileDescriptor.valid()) output.write(packet.response(bytes))
                             }
@@ -268,7 +269,9 @@ class DnsService : VpnService() {
                                     val snapshot = status.value
                                     if (group == Group.GEMINI) {
                                         val last = MobileRoute(result?.source.orEmpty(), result?.smart == true)
-                                        update(snapshot.copy(lastMobile = last, mobileQueries = snapshot.mobileQueries + 1))
+                                        update(snapshot.copy(lastMobile = last,
+                                            mobileQueries = snapshot.mobileQueries + 1,
+                                            robin = snapshot.robin.observe(q, result)))
                                     } else if (group == Group.OTHER) {
                                         update(snapshot.copy(extendedQueries = snapshot.extendedQueries + 1,
                                             extendedFallbacks = snapshot.extendedFallbacks + if (result?.smart == true) 0 else 1))

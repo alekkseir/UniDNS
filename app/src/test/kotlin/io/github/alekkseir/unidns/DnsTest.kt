@@ -70,6 +70,37 @@ class DnsTest {
 
     private val aiList = listOf(Resolver("first") { answer(it) }, Resolver("second") { answer(it) })
 
+    @Test fun androidRobinUsesGeminiPinEvenIfWebShiftIsFirst() {
+        val api = Wire.query("RobinFrontend-PA.GoogleAPIs.com")
+        for (extended in listOf(false, true)) {
+            val router = Router(listOf(good), aiList, true, GeminiPolicy("second", extended))
+            assertEquals("second", router.resolve(api)?.source)
+            assertEquals("first", router.resolve(smart)?.source)
+            assertEquals("first", router.resolve(Wire.query("claude.ai"))?.source)
+        }
+        assertEquals("regular", Router(listOf(good), aiList, false).resolve(api)?.source)
+        val selective = Router(listOf(good), aiList, true)
+        assertEquals("regular", selective.resolve(Wire.query("other.robinfrontend-pa.googleapis.com"))?.source)
+        assertEquals("first", selective.resolve(api)?.source)
+    }
+
+    @Test fun androidApiCounterIgnoresWebAndRetainsBothFamilies() {
+        val v4 = Wire.request(Wire.query("robinfrontend-pa.googleapis.com"))
+        val v6 = Message.newQuery(org.xbill.DNS.Record.newRecord(v4.question.name, Type.AAAA, DClass.IN))
+        val data = answer(v4.toWire())
+        val state = RobinStatus().observe(v4, Answer("custom", data, true))
+        val empty = Message(v6.toWire()).apply { header.setFlag(Flags.QR.toInt()) }.toWire()
+        val latest = state.observe(v6, Answer("custom", empty, true))
+        assertEquals(2, latest.count)
+        assertEquals(AddressResult(MobileRoute("custom", true), true), latest.ipv4)
+        assertEquals(AddressResult(MobileRoute("custom", true), false), latest.ipv6)
+        assertSame(latest, latest.observe(Wire.request(Wire.query("gemini.google.com")), null))
+        assertSame(latest, latest.observe(Wire.request(regular), null))
+        assertEquals(AddressResult(MobileRoute("regular", false), true),
+            latest.observe(v4, Answer("regular", data, false)).ipv4)
+        assertEquals(AddressResult(MobileRoute("", false), false), latest.observe(v4, null).ipv4)
+    }
+
     @Test fun pinSelectsGeminiOnlyAndDoesNotInflateSwitchCount() {
         val router = Router(listOf(good), aiList, true, GeminiPolicy("second"))
         repeat(2) {

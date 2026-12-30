@@ -1,6 +1,6 @@
 # UniDNS
 
-**Automatic DNS failover for Android 9 and later** · 0.1.3-alpha · English / Russian
+**Automatic DNS failover for Android 9 and later** · 0.1.4-alpha · English / Russian
 
 UniDNS keeps a backup DNS resolver ready on Wi-Fi and mobile data. If a resolver stops answering, the app tries another provider. If both public resolvers fail, it closes the local VPN interface so Android can use the network’s own DNS while UniDNS checks for recovery.
 
@@ -56,10 +56,20 @@ By default only the listed domain groups use the optional hosts. UniDNS tries th
 The public Gemini website and the Android app can use different hosts. A website response does not test the Android app. To try the mobile rules on a trusted network:
 
 1. Keep Android Private DNS on **Automatic**. Open **Edit** in UniDNS. Select a trusted hostname, or type your own. The four quick options are independent third-party services. UniDNS never enables one without your selection or imports it from Android. A provider can support DNS-over-TLS without supporting Gemini.
-2. Enable **Gemini on Android** and **Save**. This optional rule sends only these additional exact hostnames to the selected providers: `proactivebackend-pa.googleapis.com`, `assistant-s3-pa.googleapis.com`, `assistantfrontend-pa.googleapis.com` and `generativelanguage.googleapis.com`. It does not cover all Google APIs. The list is experimental and may change.
-3. On the dashboard choose **DNS for Gemini**. Select a trusted resolver that already works for you in Android Private DNS. Leave **Extended DNS mode** off for the first test. Save, wait for **DNS is active**, reopen Gemini and send a short message. Your selection affects the Gemini website and the four API hosts only. ChatGPT and Claude keep the original priority list. Choose **Use AI list order** to restore the previous behavior.
+2. Enable **Gemini on Android** and **Save**. This optional rule sends only these additional exact hostnames to the selected providers: `robinfrontend-pa.googleapis.com`, `proactivebackend-pa.googleapis.com`, `assistant-s3-pa.googleapis.com`, `assistantfrontend-pa.googleapis.com` and `generativelanguage.googleapis.com`. It does not cover all Google APIs. The list is experimental and may change.
+3. On the dashboard choose **DNS for Gemini**. Select a trusted resolver that already works for you in Android Private DNS. Leave **Extended DNS mode** off for the first test. Save, wait for **DNS is active**, reopen Gemini and send a short message. Your selection affects the Gemini website and the five API hosts only. ChatGPT and Claude keep the original priority list. Choose **Use AI list order** to restore the previous behavior.
 4. Return to UniDNS. The device counter covers DNS lookups for the Gemini site and the mobile API hosts. The separate **Check** button does not increment it. Other apps can query those names too. Zero means no matching lookup was seen in this session. Apps can reuse cached connections, use other domains or resolve names independently.
 5. The latest lookup shows the resolver that answered. A pinned host falls back to public DNS on DNS failure instead of silently trying another Smart DNS host. Without a pin, the AI list is tried in order. A successful DNS answer does not establish that the account or service is accessible. See [Google’s explanation of code 1060](https://support.google.com/gemini/answer/18647528) and [mobile availability](https://support.google.com/gemini/answer/14579026).
+
+### Diagnosing Gemini error 1060
+
+Version 0.1.4 adds `robinfrontend-pa.googleapis.com` to the optional Android rules. This endpoint appears in [Android user reports](https://docs.controld.com/discuss/68e92104273457f77ba2bbb2) and the [community domain list](https://github.com/v2fly/domain-list-community/blob/master/data/google-deepmind). In 0.1.3 selective mode it used public DNS. Extended mode already covered it as an ordinary lookup. The new rule also applies to existing users with **Gemini on Android** enabled.
+
+After connecting, reopen Gemini, send a message and check **Android API (Robin)**. [Google hosts Gemini in the Google app on Android](https://support.google.com/gemini/answer/13594961). If a connection persists, restart the Google app as well. You do not need to clear app data.
+
+- **Zero lookups** means the VPN saw no completed DNS exchange for that exact host. It cannot tell whether an app used a cached connection, a different host or another resolver.
+- **Smart DNS** or **Public fallback** identifies the resolver for the latest IPv4 or IPv6 lookup separately. An empty IPv6 answer can be normal when IPv4 is available. The counter includes other DNS record types for this same host.
+- The panel uses in-memory counters and does not issue extra requests. A resolver name alone cannot tell you whether it returned a proxy address or whether Google accepted a message.
 
 ### Optional comparison with Android Private DNS
 

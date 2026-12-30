@@ -50,7 +50,7 @@
     <string name="route_standard">Standard DNS · %1$s</string>
     <string name="route_backup">Public fallback · %1$s</string>
     <string name="presets">Optional shortcuts. Select only providers you trust, in priority order. Availability varies.</string>
-    <string name="mobile_disclosure">Also use Smart DNS for four Google API hosts associated with Gemini and Assistant. Other apps can use these hosts. This cannot confirm access.</string>
+    <string name="mobile_disclosure">Also use Smart DNS for five Google API hosts associated with Gemini and Assistant. Other apps can use these hosts. This cannot confirm access.</string>
     <string name="last_anr">Android recorded an earlier freeze (ANR) on %1$s.</string>
     <string name="last_crash">Android recorded an earlier crash on %1$s.</string>
     <string name="public_backup">Public backup</string>
@@ -64,6 +64,9 @@
     <string name="wide_yes">Enable</string>
     <string name="wide_active">Extended mode · Other lookups also go to %1$s</string>
     <string name="wide_count">Other lookups · %1$d, fallback or failure · %2$d</string>
+    <string name="robin_count">Android API (Robin) · %1$d lookups</string>
+    <string name="robin_wait">No device requests yet. Reopen Gemini and send a message. Website checks do not count.</string>
+    <string name="no_address"> · no address</string>
     <string name="target_count">Gemini site and API lookups from the device · %1$d</string>
     <string name="mobile_wait">Open Gemini and come back. No matching DNS lookup observed yet. Cached connections or other domains can skip these rules.</string>
 </resources>

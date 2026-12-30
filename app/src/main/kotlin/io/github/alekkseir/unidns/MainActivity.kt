@@ -254,7 +254,10 @@ private fun Dashboard(
                     if (live) Note(tr(R.string.wide_count, state.extendedQueries, state.extendedFallbacks))
                 }
                 OutlinedButton(chooseGemini) { Text(tr(R.string.gemini_choose)) }
-                if (live) Note(tr(R.string.target_count, state.mobileQueries))
+                if (live) {
+                    Note(tr(R.string.target_count, state.mobileQueries))
+                    RobinDetails(state.robin)
+                }
             }
             val last = state.lastMobile
             when {
@@ -295,6 +298,24 @@ private fun Dashboard(
         }
         PreviousExit()
         Note("UniDNS  ·  " + BuildConfig.VERSION_NAME, true)
+    }
+}
+
+@Composable
+private fun RobinDetails(status: RobinStatus) {
+    Column(Modifier.fillMaxWidth().background(Night, RoundedCornerShape(14.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(tr(R.string.robin_count, status.count), color = Color.White, fontWeight = FontWeight.Medium)
+        Note(ROBIN_HOST)
+        if (status.count == 0) Note(tr(R.string.robin_wait))
+        for ((family, result) in listOf("IPv4" to status.ipv4, "IPv6" to status.ipv6)) {
+            if (result == null) continue
+            val via = result.route
+            val name = if (via.source.isEmpty()) tr(R.string.dns_error)
+                else route(via.source, via.smart, true)
+            val suffix = if (result.hasAddress || via.source.isEmpty()) "" else tr(R.string.no_address)
+            Text("$family · $name$suffix", color = if (via.smart) Violet else Peach, fontSize = 13.sp)
+        }
     }
 }
 
