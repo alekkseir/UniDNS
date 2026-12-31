@@ -135,9 +135,11 @@ class Router(
     private val smart: List<Resolver>,
     private val mobile: Boolean = false,
     policy: GeminiPolicy = GeminiPolicy(),
+    allDomains: Boolean = false,
     private val now: () -> Long = { System.nanoTime() / 1_000_000 }
 ) {
     val policy = policy.validated(smart.map { it.name }, mobile)
+    private val sharedAll = allDomains && !this.policy.extended && smart.isNotEmpty()
     private val hosts = smart.map { it.name }
     private val selected = smart.filter { it.name == this.policy.host }
     private val gemini = selected.ifEmpty { smart }
@@ -146,6 +148,7 @@ class Router(
     internal data class Choice(val server: String, val manual: Boolean)
     private val preferred = AtomicReference(Choice("", false))
     internal fun choice() = preferred.get()
+    internal fun initialServer() = (if (smart.isEmpty()) current else special).get()
     internal fun choose(expected: Choice, server: String, manual: Boolean): Boolean {
         require(server in reviewHosts)
         if (!preferred.compareAndSet(expected, Choice(server, manual))) return false
@@ -175,7 +178,9 @@ class Router(
     @Volatile var smartFallback = false
         private set
 
-    internal fun group(name: String) = groupFor(name, mobile, policy.extended)
+    internal fun group(name: String) = groupFor(name, mobile, policy.extended).let {
+        if (it == Group.PUBLIC && sharedAll) Group.OTHER else it
+    }
 
     // Health probes always validate the public rescue path. Keep cooldowns and switch
     // counters independent so a Gemini outage cannot sideline the ChatGPT resolver.
@@ -242,7 +247,7 @@ class Router(
 
     // A manual check must neither consume nor change the live resolver cooldowns.
     internal fun checkSite(bytes: ByteArray): Answer? =
-        Router(regular, smart, mobile, policy, now).resolve(bytes, "website")
+        Router(regular, smart, mobile, policy, sharedAll, now).resolve(bytes, "website")
 
     private fun resolve(bytes: ByteArray, origin: String): Answer? {
         val probe = origin == "health"
@@ -260,7 +265,7 @@ class Router(
         val pool = when (route) {
             Group.GEMINI -> gemini
             Group.AI -> smart
-            Group.OTHER -> selected
+            Group.OTHER -> if (sharedAll) smart else selected
             Group.PUBLIC -> emptyList()
         }
         if (pool.isNotEmpty()) {
@@ -292,7 +297,7 @@ class Router(
         val ready = pool.filter { cooldowns.remaining(group to it.name, time) == 0L }
         val baseline = if (probe) ready + (pool - ready.toSet()) else profile.ranked(group, ready, time)
         val shared = if (smart.isEmpty()) group == Group.PUBLIC else
-            group == Group.AI || group == Group.GEMINI && policy.host.isEmpty()
+            group == Group.AI || group == Group.GEMINI && policy.host.isEmpty() || group == Group.OTHER && sharedAll
         val choice = preferred.get()
         val choices = if (shared && choice.server.isNotBlank())
             baseline.sortedBy { it.name != choice.server } else baseline

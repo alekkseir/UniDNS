@@ -147,4 +147,8 @@
     <string name="site_empty">Empty</string>
     <string name="site_timeout">Timeout</string>
     <string name="review_time">Next check in %1$s · All servers in %2$s</string>
+    <string name="all_title">Smart DNS for all domains</string>
+    <string name="all_label">Use the queue for other sites too</string>
+    <string name="all_hint">All saved providers may see domain names from other apps and proxy connections. Change while disconnected. Editing the queue resets this option.</string>
+    <string name="all_notice">UniDNS replaces the current VPN. All saved Smart DNS providers may receive DNS names from any app. Cloudflare and Google provide backup. If both fail, Android DNS may be unencrypted. Keep VPN lockdown off.</string>
 </resources>

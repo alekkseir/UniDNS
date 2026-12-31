@@ -147,4 +147,8 @@
     <string name="site_empty">Пустой ответ</string>
     <string name="site_timeout">Тайм-аут</string>
     <string name="review_time">Проверка через %1$s · Все серверы через %2$s</string>
+    <string name="all_title">Smart DNS для всех доменов</string>
+    <string name="all_label">Использовать очередь и для других сайтов</string>
+    <string name="all_hint">Все серверы в очереди могут видеть домены других приложений и перенаправлять соединения. Настройка доступна после отключения и сбрасывается при изменении очереди.</string>
+    <string name="all_notice">UniDNS заменит текущий VPN. Серверы из очереди могут получать имена доменов всех приложений. Резервные DNS — Cloudflare и Google. При их отказе DNS Android может быть незашифрованным. Не включай блокировку соединений без VPN.</string>
 </resources>

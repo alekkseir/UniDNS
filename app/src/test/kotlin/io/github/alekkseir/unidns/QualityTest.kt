@@ -45,7 +45,9 @@ class QualityTest {
         val all = compareSites(names, "", slow, true, 300000, run)
         assertEquals("b", all.selected)
         assertEquals(600000L, all.clock.all)
-        assertEquals("b", compareSites(names, "", slow, false, 280000, run).selected)
+        val early = compareSites(names, "", slow, false, 280000, run)
+        assertEquals("b", early.selected)
+        assertEquals(300000L, early.clock.all)
         val pinned = compareSites(names, "a", initial, true, 0, run)
         assertFalse(pinned.rows[1].replies.containsKey("Gemini"))
         assertTrue(pinned.rows[0].replies.containsKey("Gemini"))
@@ -61,7 +63,12 @@ class QualityTest {
                 }.toWire()
             }
         }
+        val shared = Router(emptyList(), pool, true, GeminiPolicy("a.example"), allDomains = true)
+        shared.choose(shared.choice(), "b.example", true)
+        assertEquals("b.example", shared.resolve(Wire.query("ordinary.example"))?.source)
+        assertEquals("a.example", shared.resolve(Wire.query(ROBIN_HOST))?.source)
         val router = Router(emptyList(), pool, true, GeminiPolicy("a.example"))
+        assertNull(router.resolve(Wire.query("ordinary.example")))
         val old = router.choice()
         assertTrue(router.choose(old, "b.example", true))
         assertFalse(router.choose(old, "a.example", false))

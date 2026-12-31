@@ -45,6 +45,10 @@ Starting with 0.1.2, Android 11 and newer can show a previous crash or applicati
 
 Public endpoints are [Cloudflare](https://cloudflare-dns.com/dns-query) and [Google Public DNS](https://dns.google/dns-query). The preferred endpoint is tried first when available. Timings are approximate and depend on Android scheduling and network timeouts.
 
+## Smart DNS for all domains
+
+With the VPN stopped and trusted hosts saved, enable **Use the queue for other sites too** on the dashboard for the Windows-style shared queue. Any saved host can then receive domain names from any app. A Gemini pin still applies to Gemini alone. Editing the queue resets this opt-in. The older extended Gemini mode takes precedence and disables this option. Public DNS health checks, fallback and Android VPN limitations still apply.
+
 ## Optional Smart DNS for AI services
 
 Smart DNS starts **empty**. Standard DNS alone does not change your public IP or guarantee access to a service. UniDNS supports a priority list of up to eight DNS-over-TLS hosts. Existing lists retain their order.
@@ -77,7 +81,7 @@ While connected, tap **Test DNS servers** to check every selected provider direc
 | Claude | `claude.ai`, `claude.com`, `anthropic.com` |
 | Gemini | `gemini.google.com` |
 
-By default only the listed domain groups use the optional hosts. UniDNS tries the next host on failure, then uses ordinary DNS. A Smart DNS provider can return a proxy address for a selected service. That connection may pass through the provider. Only add providers you trust. Other domains, including third-party sign-in pages, follow the ordinary DNS route unless you explicitly enable extended mode.
+By default only the listed domain groups use the optional hosts. UniDNS tries the next host on failure, then uses ordinary DNS. A Smart DNS provider can return a proxy address for a selected service. That connection may pass through the provider. Only add providers you trust. Other domains, including third-party sign-in pages, follow the ordinary DNS route unless you enable all-domain routing or extended mode.
 
 ### Gemini on Android
 
@@ -114,9 +118,9 @@ The extended counter includes requests from unrelated apps. UniDNS never attribu
 
 ### Website checks
 
-**Choose DNS by website response** is on by default. Change it while disconnected to avoid background website requests. Health checks still run. With an empty Smart DNS list the comparison uses both public providers for ordinary DNS. With Smart DNS configured it selects the AI resolver and leaves ordinary DNS and any explicit Gemini or extended-mode pin alone.
+**Choose DNS by website response** is on by default. Change it while disconnected to avoid background website requests. Health checks still run. With an empty Smart DNS list the comparison uses both public providers for ordinary DNS. With Smart DNS configured it selects the AI resolver and respects the ordinary DNS mode and any explicit Gemini or extended-mode pin.
 
-- The VPN service checks the queue on connection and every five minutes. Between comparisons it refreshes the active server after two minutes, including the pinned Gemini path if configured. The timer shows the next check and full comparison. Each row has its own local completion time. Android may defer checks during sleep or network changes. Checks use mobile data and run for up to two providers at once.
+- The VPN service checks the queue on connection and every five minutes. Between comparisons it refreshes the active server after two minutes, including the pinned Gemini path if configured. The timer shows the next check and full comparison. Each row has its own local completion time. Tap a site to see DNS and HTTPS times. Android may defer checks during sleep or network changes. Checks use mobile data and run for up to two providers at once.
 - **Check** while disconnected previews results without changing DNS. While connected it can switch the server. **Use DNS** selects a responding server until a manual check, session change or failover. Existing connections and Android caches may keep an old route.
 - Checks query the named resolver directly. They do not consume live cooldowns or device counters. They use HTTPS GET without credentials, redirects or scripts and examine up to 128 KiB of HTML for common English and Russian restrictions. Only HTTP 200 pages with text and no detected error count. A login redirect or an empty response gets no credit. Checks never establish signed-in access. Timings include DNS and HTTPS. HTML and redirect destinations are not logged.
 - Rank by candidate page count, then responses under 2.5 seconds, then total time of candidate pages. A timing-only change requires at least 500 ms and 20% improvement. If all fail the current choice stays. Zero candidate pages trigger immediate comparison. Two consecutive partial failures or slowdowns trigger an early comparison. A pinned Gemini result is shown only on its own server and excluded from shared ranking.

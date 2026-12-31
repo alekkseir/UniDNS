@@ -123,9 +123,14 @@ class MainActivity : ComponentActivity() {
             var mobile by remember { mutableStateOf(prefs.getBoolean("mobile", false)) }
             var hosts by remember { mutableStateOf(prefs.getString("hosts", "")!!) }
             var gemini by remember { mutableStateOf(geminiPolicy().validated(parseHosts(hosts), mobile)) }
+            var all by remember { mutableStateOf(allDomains()) }
             var routing by rememberSaveable { mutableStateOf(false) }
             fun persistPolicy(next: GeminiPolicy) {
                 gemini = next
+                if (next.extended) {
+                    all = false
+                    prefs.edit { remove("allHosts") }
+                }
                 prefs.edit {
                     putString("geminiHost", next.host)
                     putBoolean("geminiExtended", next.extended)
@@ -148,6 +153,10 @@ class MainActivity : ComponentActivity() {
                             denied = false
                             if (state.running) startService(service(DnsService.STOP)) else consent = true
                         }, edit = { editor = true },
+                            all = all, setAll = {
+                                all = it
+                                prefs.edit { putString("allHosts", if (it) hosts else "") }
+                            },
                             light = light, theme = {
                                 light = !light
                                 prefs.edit { putBoolean("light", light) }
@@ -175,7 +184,7 @@ class MainActivity : ComponentActivity() {
                         onDismissRequest = { consent = false },
                         title = { Text(tr(R.string.consent)) },
                         text = {
-                            Text((if (gemini.extended) tr(R.string.wide_notice, gemini.host) else tr(R.string.notice)) +
+                            Text((if (all) tr(R.string.all_notice) else if (gemini.extended) tr(R.string.wide_notice, gemini.host) else tr(R.string.notice)) +
                                 if (automatic) "\n\n" + tr(R.string.auto_detail) else "", Modifier.verticalScroll(rememberScrollState()))
                         },
                         dismissButton = { TextButton({ consent = false }) { Text(tr(R.string.cancel)) } },
@@ -194,6 +203,10 @@ class MainActivity : ComponentActivity() {
                         cellular = c
                         mobile = m
                         primary = p
+                        if (hosts != h) {
+                            all = false
+                            prefs.edit { remove("allHosts") }
+                        }
                         hosts = h
                         prefs.edit {
                             putString("provider", p.name)
@@ -214,7 +227,7 @@ class MainActivity : ComponentActivity() {
 private fun Dashboard(
     state: Status, lang: String, primary: Provider, hosts: String, mobile: Boolean, denied: Boolean,
     gemini: GeminiPolicy, chooseGemini: () -> Unit, light: Boolean, theme: () -> Unit,
-    automatic: Boolean, setAuto: (Boolean) -> Unit, choose: (String) -> Unit, preview: suspend () -> ReviewState,
+    all: Boolean, setAll: (Boolean) -> Unit, automatic: Boolean, setAuto: (Boolean) -> Unit, choose: (String) -> Unit, preview: suspend () -> ReviewState,
     change: (String) -> Unit, toggle: () -> Unit, edit: () -> Unit, check: () -> Unit, test: () -> Unit
 ) {
     val live = state.phase == Phase.ACTIVE
@@ -289,7 +302,7 @@ private fun Dashboard(
             }
             if (live || state.phase == Phase.FALLBACK) PerformancePanel(state)
             HorizontalDivider(color = Muted.copy(.2f))
-            Text(tr(R.string.smart), fontWeight = FontWeight.SemiBold)
+            Text(tr(if (all) R.string.all_title else R.string.smart), fontWeight = FontWeight.SemiBold)
             when {
                 hosts.isEmpty() -> {
                     Text(tr(R.string.no_smart), color = Peach)
@@ -298,6 +311,13 @@ private fun Dashboard(
                 }
                 else -> {
                     Note(hosts)
+                    if (!gemini.extended) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(tr(R.string.all_label), Modifier.weight(1f), fontSize = 14.sp)
+                            Switch(checked = all, onCheckedChange = setAll, enabled = !state.running)
+                        }
+                        Note(tr(R.string.all_hint))
+                    }
                     if (live) {
                         Note(tr(R.string.test_hint))
                         OutlinedButton(test, enabled = !state.checking && !state.testing) {
@@ -403,6 +423,7 @@ private fun WebsitePanel(state: Status, automatic: Boolean, setAuto: (Boolean) -
                 }
             }
             row.replies.forEach { (name, site) ->
+                var expanded by remember(row.server, name) { mutableStateOf(false) }
                 val reason = when (site.reason) {
                     "region" -> tr(R.string.site_region)
                     "blocked" -> tr(R.string.site_block)
@@ -414,11 +435,13 @@ private fun WebsitePanel(state: Status, automatic: Boolean, setAuto: (Boolean) -
                     "https" -> tr(R.string.failed)
                     else -> "HTTP ${site.code}"
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.clickable { expanded = !expanded }, verticalAlignment = Alignment.CenterVertically) {
                     Text(name, Modifier.weight(.37f), fontSize = 14.sp)
                     Text(reason + " · " + tr(R.string.latency_ms, site.total), Modifier.weight(.63f),
                         color = if (site.good && site.total < 2500) Violet else Peach, textAlign = TextAlign.End, fontSize = 14.sp)
                 }
+                if (expanded) Note("DNS " + tr(R.string.latency_ms, site.dnsMs) + " · HTTPS " +
+                    tr(R.string.latency_ms, site.webMs) + if (site.code > 0) " · HTTP ${site.code}" else "")
             }
         }
         Note(tr(R.string.diagnostics))

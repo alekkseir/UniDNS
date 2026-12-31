@@ -30,7 +30,7 @@ enum class Provider(val title: String, val host: String, val ip: String, val v6:
 private val dnsType = "application/dns-message".toMediaType()
 
 internal class Upstreams(private val network: Network, preferred: Provider, hosts: List<String>, mobile: Boolean,
-                         policy: GeminiPolicy, val profile: NetworkProfile) {
+                         policy: GeminiPolicy, val profile: NetworkProfile, allDomains: Boolean = false) {
     // All outbound sockets are bound to a non-VPN network, including bootstrap DNS.
     private val base = OkHttpClient.Builder()
         .socketFactory(network.socketFactory)
@@ -67,7 +67,7 @@ internal class Upstreams(private val network: Network, preferred: Provider, host
                 }
             }
         },
-        hosts.map { host -> Resolver(host) { dot.exchange(host, it) } }, mobile, policy
+        hosts.map { host -> Resolver(host) { dot.exchange(host, it) } }, mobile, policy, allDomains
     ) { android.os.SystemClock.elapsedRealtime() }.also { it.profile = profile }
 
     // Direct checks never use the live caches, cooldowns or a rescue provider.

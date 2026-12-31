@@ -109,5 +109,5 @@ internal suspend fun compareSites(
     if (compare) sample(servers.filterNot { it in fresh })
     val rows = servers.map { host -> fresh[host] ?: old.rows.first { it.server == host } }
     ReviewState(rows, if (compare) bestServer(rows, active, pin) else active,
-        clock = old.clock.after(start, compare), failures = if (compare) 0 else failed)
+        clock = old.clock.after(start, full || old.clock.all == 0L), failures = if (compare) 0 else failed)
 }

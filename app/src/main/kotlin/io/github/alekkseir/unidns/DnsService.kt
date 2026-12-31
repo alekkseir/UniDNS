@@ -30,6 +30,12 @@ fun Context.geminiPolicy() = GeminiPolicy(
     prefs.getString("geminiHost", "").orEmpty(), prefs.getBoolean("geminiExtended", false)
 )
 
+// Bind all-domain consent to the exact saved set. Editing the queue revokes it.
+internal fun Context.allDomains(): Boolean {
+    val hosts = prefs.getString("hosts", "").orEmpty()
+    return hosts.isNotBlank() && prefs.getString("allHosts", "") == hosts && !geminiPolicy().extended
+}
+
 internal fun Context.logConfig(): String {
     val hosts = parseHosts(prefs.getString("hosts", "").orEmpty())
     val mobile = prefs.getBoolean("mobile", false)
@@ -38,7 +44,7 @@ internal fun Context.logConfig(): String {
     val provider = Provider.entries.firstOrNull { it.name == prefs.getString("provider", "") } ?: Provider.CLOUDFLARE
     val cell = prefs.getString("cellProvider", provider.name)
     return "public=${provider.title} cellular_public=$cell smart=$order mobile=$mobile " +
-        "pin=${resolverLabel(policy.host, hosts)} extended=${policy.extended}"
+        "pin=${resolverLabel(policy.host, hosts)} extended=${policy.extended} all_domains=${allDomains()}"
 }
 
 enum class Phase { OFF, WAITING, CHECKING, ACTIVE, FALLBACK, ERROR, PRIVATE }
@@ -201,7 +207,7 @@ class DnsService : VpnService() {
         val choice = prefs.getString("provider", Provider.CLOUDFLARE.name)
         val preferred = if (cellular) prefs.getString("cellProvider", choice) else choice
         val u = Upstreams(next, Provider.valueOf(preferred!!), parseHosts(prefs.getString("hosts", "")!!),
-            prefs.getBoolean("mobile", false), geminiPolicy(), profiles.getOrPut(cellular) { NetworkProfile(cellular) })
+            prefs.getBoolean("mobile", false), geminiPolicy(), profiles.getOrPut(cellular) { NetworkProfile(cellular) }, allDomains())
         if (!overlapping) {
             activate(next, u, false)
             return
@@ -484,7 +490,7 @@ class DnsService : VpnService() {
         val choice = router.choice()
         if (choice.manual && !requested) return
         val start = SystemClock.elapsedRealtime()
-        val previous = status.value.review.copy(selected = choice.server)
+        val previous = status.value.review.copy(selected = choice.server.ifEmpty { router.initialServer() })
         val full = requested || start >= previous.clock.all
         update(status.value.copy(checking = true))
         diagnostics = scope.launch {
