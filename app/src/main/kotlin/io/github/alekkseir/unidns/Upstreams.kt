@@ -70,37 +70,47 @@ internal class Upstreams(private val network: Network, preferred: Provider, host
         hosts.map { host -> Resolver(host) { dot.exchange(host, it) } }, mobile, policy
     ) { android.os.SystemClock.elapsedRealtime() }.also { it.profile = profile }
 
-    // Only on explicit request. No cookies, credentials, response body or redirect chains.
-    fun check(host: String): SiteCheck {
-        val result = router.checkSite(Wire.query(host)) ?: return SiteCheck("", false)
-        val start = System.nanoTime()
-        val response = runCatching { httpCode(host, result) }
-        val code = response.getOrNull()
-        val outcome = code?.let { "http=$it" } ?: "failure=${errorLabel(response.exceptionOrNull()!!)}"
-        Diagnostics.event("HTTPS target=${targetLabel(host, false)} resolver=${resolverLabel(result.source, hostOrder)} " +
-            "elapsed_ms=${(System.nanoTime() - start) / 1_000_000} $outcome")
-        return SiteCheck(result.source, result.smart, code)
-    }
-
-    private fun httpCode(host: String, result: Answer): Int {
-        val addresses = Message(result.data).getSection(Section.ANSWER)
-            .filterIsInstance<ARecord>().map { it.address }.filterNot {
-                it.isAnyLocalAddress || it.isLoopbackAddress || it.isLinkLocalAddress ||
-                    it.isSiteLocalAddress || it.isMulticastAddress
-            }
-        require(addresses.isNotEmpty())
-        val client = base.newBuilder().connectionPool(ConnectionPool()).dns(object : Dns {
-            override fun lookup(hostname: String): List<InetAddress> {
-                require(hostname == host)
-                return addresses
-            }
-        }).callTimeout(5, TimeUnit.SECONDS).build()
-        return try {
-            val request = Request.Builder().url("https://$host/").head().build()
-            client.newCall(request).execute().use { it.code }
-        } finally {
-            client.connectionPool.evictAll()
+    // Direct checks never use the live caches, cooldowns or a rescue provider.
+    fun measure(server: String, host: String): Website {
+        val start = SystemClock.elapsedRealtime()
+        var dns = -1L
+        val budget = if (profile.cellular) 6000L else 4000L
+        val result = try {
+            val reply = router.direct(server, host)
+            val addresses = reply.getSection(Section.ANSWER).filterIsInstance<ARecord>().map { it.address }
+                .filter { publicProbeAddress(it) }
+            require(addresses.isNotEmpty())
+            dns = SystemClock.elapsedRealtime() - start
+            if (dns >= budget) throw SocketTimeoutException()
+            val client = base.newBuilder().connectionPool(ConnectionPool()).dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    require(hostname == host)
+                    return addresses
+                }
+            }).callTimeout(budget - dns, TimeUnit.MILLISECONDS).build()
+            try {
+                check(!closed)
+                val request = Request.Builder().url("https://$host/").header("Accept", "text/html, application/xhtml+xml")
+                    .header("Accept-Language", "ru, en;q=0.8").build()
+                client.newCall(request).execute().use { r ->
+                    val type = r.body?.contentType()?.subtype
+                    val html = if (r.code == 200 && (type == "html" || type == "xhtml+xml"))
+                        r.peekBody(128L * 1024).string() else null
+                    classify(r.code, r.header("Location"), html)
+                }
+            } finally { client.connectionPool.evictAll() }
+        } catch (e: Exception) {
+            Website(0, when {
+                e is java.io.InterruptedIOException || "timeout" in errorLabel(e) -> "timeout"
+                dns < 0 -> "dns"
+                else -> "https"
+            })
         }
+        val total = SystemClock.elapsedRealtime() - start
+        if (dns < 0) dns = total
+        Diagnostics.event("HTTPS target=${targetLabel(host, false)} resolver=${resolverLabel(server, hostOrder)} " +
+            "dns_ms=$dns https_ms=${total - dns} http=${result.code} result=${result.reason ?: "reply"}")
+        return result.copy(dnsMs = dns, webMs = total - dns)
     }
 
     fun close() {
@@ -222,4 +232,13 @@ internal fun dotCandidates(addresses: List<InetAddress>): List<InetAddress> {
     val unique = addresses.distinct()
     val families = unique.distinctBy { it.address.size }
     return if (families.size > 1) families else unique.take(2)
+}
+
+internal fun publicProbeAddress(ip: InetAddress): Boolean {
+    val octets = ip.address.map { it.toInt() and 255 }
+    if (octets.size != 4 || ip.isLoopbackAddress || ip.isLinkLocalAddress || ip.isSiteLocalAddress) return false
+    val (a, b, c) = octets
+    return a in 1..223 && !(a == 100 && b in 64..127) && !(a == 198 && b in 18..19) &&
+        !(a == 192 && b == 0 && c in listOf(0, 2)) && !(a == 198 && b == 51 && c == 100) &&
+        !(a == 203 && b == 0 && c == 113)
 }

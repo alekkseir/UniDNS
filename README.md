@@ -1,6 +1,6 @@
 # UniDNS
 
-**Automatic DNS failover for Android 9 and later** · 0.1.7-alpha · English / Russian
+**Automatic DNS failover for Android 9 and later** · 0.1.8-alpha · English / Russian
 
 UniDNS keeps a backup DNS resolver ready on Wi-Fi and mobile data. If a resolver stops answering, the app tries another provider. If both public resolvers fail, it closes the local VPN interface so Android can use the network’s own DNS while UniDNS checks for recovery.
 
@@ -10,7 +10,7 @@ The app uses Android’s VPN permission to receive DNS queries on the phone. It 
 
 1. Open [Android builds](https://github.com/alekkseir/UniDNS/actions/workflows/android.yml), choose a successful run on `main` and download **UniDNS-debug** under **Artifacts** while signed into GitHub. Extract the ZIP and open `app-debug.apk` on your phone. This is a test build. Different debug signing keys can require uninstalling an earlier build first, which clears preferences.
 2. In Android network settings, set **Private DNS** to **Automatic**. On Samsung, look under **Connections → More connection settings → Private DNS**. Leave **Block connections without VPN** off. Android allows one VPN per profile, so starting UniDNS can disconnect another VPN.
-3. Open UniDNS. Tap **EN** or **RU** to switch languages immediately. The app starts in English and remembers your choice.
+3. Open UniDNS. Tap **EN** or **RU** to switch languages immediately. The sun or moon beside the language selector changes the theme. Both choices are saved.
 4. Optionally tap **Edit** to choose separate public resolvers for **Wi-Fi / Ethernet** and **Mobile data** and add trusted Smart DNS hosts. Save your changes.
 5. Tap **Connect**, review the DNS disclosure and approve Android’s VPN request. Allow notifications to access **Stop** from the notification. A VPN key icon is expected.
 6. Look for **DNS is active** and open a site. The query counter tracks DNS requests handled by UniDNS. Cached names and apps using their own encrypted DNS may bypass the counter.
@@ -59,11 +59,11 @@ Smart DNS starts **empty**. Standard DNS alone does not change your public IP or
 
 ### How automatic switching works
 
-Each new matching device lookup starts with the first eligible provider in the list. If the first server times out or cannot establish TLS, UniDNS immediately tries the next eligible entry. After two or more consecutive failures, a recently successful backup can take priority for up to a minute. Backup ranking considers latency, reliability and recency on this network type. The saved order is unchanged. The next eligible lookup retries the preferred host when its pause and temporary demotion expire. ChatGPT and Claude share a cooldown group. Gemini and extended-mode lookups each have separate groups. A network or settings change starts a fresh session.
+The current site selection leads the eligible queue. Without a selection the saved order applies. If the first server times out or cannot establish TLS, UniDNS immediately tries the next eligible entry. After two or more consecutive failures, a recently successful backup can take priority for up to a minute. Backup ranking considers latency, reliability and recency on this network type. The saved order is unchanged. The next eligible lookup retries the preferred host when its pause and temporary demotion expire. ChatGPT and Claude share a cooldown group. Gemini and extended-mode lookups each have separate groups. A network or settings change starts a fresh session.
 
 UniDNS stops on the first acceptable reply. For AI names, NXDOMAIN or an empty A response without a CNAME advances to the next server without a cooldown. An empty AAAA response can be intentional. If the Smart DNS list is exhausted, UniDNS tries eligible public resolvers. To avoid a long chain of timeouts, the app stops starting additional Smart DNS attempts after six seconds and additional public attempts after nine seconds from the start of the lookup. The first public rescue attempt is still allowed when eligible. In-flight attempts can finish later. A specific Gemini pin bypasses all other Smart DNS entries for Gemini. Select **Use AI list order** for the full queue.
 
-Switching works with recording off. It only acts on DNS exchanges. HTTP 403, Gemini 1060, a stalled chat or a cached connection cannot trigger a switch if DNS succeeded. No Android Private DNS setting is changed.
+Switching works with recording off. DNS failover and scheduled website checks run independently. UniDNS does not read app errors such as Gemini 1060 or inspect browser traffic. No Android Private DNS setting is changed.
 
 ### Test each server
 
@@ -83,7 +83,7 @@ By default only the listed domain groups use the optional hosts. UniDNS tries th
 
 The public Gemini website and the Android app can use different hosts. A website response does not test the Android app. To try the mobile rules on a trusted network:
 
-1. Keep Android Private DNS on **Automatic**. Open **Edit** in UniDNS. Select a trusted hostname or choose **Add custom DNS**. The six shortcuts are third-party services. UniDNS never enables one without your selection or imports it from Android. A provider can support DNS-over-TLS without supporting Gemini.
+1. Keep Android Private DNS on **Automatic**. Open **Edit** in UniDNS. Select a trusted hostname or choose **Add custom DNS**. The nine shortcuts are third-party services. UniDNS never enables one without your selection or imports it from Android. A provider can support DNS-over-TLS without supporting Gemini.
 2. Enable **Gemini on Android** and **Save**. This optional rule sends only these additional exact hostnames to the selected providers: `robinfrontend-pa.googleapis.com`, `proactivebackend-pa.googleapis.com`, `assistant-s3-pa.googleapis.com`, `assistantfrontend-pa.googleapis.com` and `generativelanguage.googleapis.com`. It does not cover all Google APIs. The list is experimental and may change.
 3. On the dashboard choose **DNS for Gemini**. Select a trusted resolver that already works for you in Android Private DNS. Leave **Extended DNS mode** off for the first test. Save, wait for **DNS is active**, reopen Gemini and send a short message. Your selection affects the Gemini website and the five API hosts only. ChatGPT and Claude keep the original priority list. Choose **Use AI list order** to restore the previous behavior.
 4. Return to UniDNS. The device counter covers DNS lookups for the Gemini site and the mobile API hosts. The separate **Check** button does not increment it. Other apps can query those names too. Zero means no matching lookup was seen in this session. Apps can reuse cached connections, use other domains or resolve names independently.
@@ -114,9 +114,12 @@ The extended counter includes requests from unrelated apps. UniDNS never attribu
 
 ### Website checks
 
-Each website has its own DNS result. **Check** makes an unauthenticated HTTPS HEAD request to the three public sites through the selected resolver path. HTTP 200–399 means a response or redirect. HTTP 403, 405 or 429 can reflect site policy, unsupported HEAD requests or rate limits. No response can indicate a DNS, network or TLS error. These checks do not log in, send prompts, verify account eligibility or trigger a switch based on HTTP status.
+**Choose DNS by website response** is on by default. Change it while disconnected to avoid background website requests. Health checks still run. With an empty Smart DNS list the comparison uses both public providers for ordinary DNS. With Smart DNS configured it selects the AI resolver and leaves ordinary DNS and any explicit Gemini or extended-mode pin alone.
 
-Since 0.1.5, each manual website check has separate resolver state. A failed website check cannot put a live app resolver on cooldown or change its fallback warning. When a DoT provider has multiple addresses, UniDNS tries up to two, preferring different address families when available. It verifies the configured hostname on each attempt.
+- The VPN service checks the queue on connection and every five minutes. Between comparisons it refreshes the active server after two minutes, including the pinned Gemini path if configured. The timer shows the next check and full comparison. Each row has its own local completion time. Android may defer checks during sleep or network changes. Checks use mobile data and run for up to two providers at once.
+- **Check** while disconnected previews results without changing DNS. While connected it can switch the server. **Use DNS** selects a responding server until a manual check, session change or failover. Existing connections and Android caches may keep an old route.
+- Checks query the named resolver directly. They do not consume live cooldowns or device counters. They use HTTPS GET without credentials, redirects or scripts and examine up to 128 KiB of HTML for common English and Russian restrictions. Only HTTP 200 pages with text and no detected error count. A login redirect or an empty response gets no credit. Checks never establish signed-in access. Timings include DNS and HTTPS. HTML and redirect destinations are not logged.
+- Rank by candidate page count, then responses under 2.5 seconds, then total time of candidate pages. A timing-only change requires at least 500 ms and 20% improvement. If all fail the current choice stays. Zero candidate pages trigger immediate comparison. Two consecutive partial failures or slowdowns trigger an early comparison. A pinned Gemini result is shown only on its own server and excluded from shared ranking.
 
 ## Capture a diagnostic log
 
@@ -144,14 +147,14 @@ Lines carry UTC timestamps. Follow a single lookup by its local id. The elapsed 
 | `cache=hit`, `merged`, `queue_full`, `queue_expired` | Cache reuse, duplicates combined and overload signals |
 | `switch_from`, `skip=retry_budget` | Previous provider and switch reason, or a retry skipped after the time budget |
 | `NETWORK`, `VPN`, `TUN` | Network selection or loss, service state and virtual interface errors |
-| `HTTPS`, `MARK` | Manual website check or user marker |
+| `HTTPS`, `MARK` | Website check or user marker |
 
 By default, the log keeps the known AI domain group or exact configured mobile API label and replaces unrelated domains with `other`. Built-in resolver names are visible. Custom resolvers use their position in the list. The report excludes answer IPs, raw DNS packets, exception text and HTTPS content. The optional domain setting can reveal sensitive names. UniDNS cannot read other apps’ traffic, private error messages, prompts or account status. It never uploads a report automatically.
 
 ## Privacy and alpha limitations
 
 - Language, DNS preference and optional hostnames stay in local app preferences. Counters stay in memory. There is no analytics service. The optional diagnostic log is described above.
-- The active DNS provider can see queried names. Android’s underlying network resolves the names of custom DoT servers. The health check sends a lookup for `example.com`. Manual checks contact the three sites.
+- The active DNS provider can see queried names. Android’s underlying network resolves the names of custom DoT servers. The health check sends a lookup for `example.com`. Manual and automatic site checks contact the three sites.
 - The local virtual interface accepts IPv4 UDP DNS on port 53, including AAAA queries. IPv6 application traffic stays on the underlying network. TCP DNS, fragmented packets and oversized replies are outside the alpha scope.
 - Apps with built-in DNS, cached answers, captive portals, enterprise domains and strict Android Private DNS may behave differently. If connectivity breaks, stop UniDNS and check Android’s Private DNS setting.
 - This version uses built-in public endpoints and user-managed Smart DNS hosts. There is no remote host catalog or automatic APK updater. Test availability on your own network.

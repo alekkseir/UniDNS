@@ -58,12 +58,22 @@ private fun tr(id: Int, vararg args: Any): String {
     return if (args.isEmpty()) strings.getString(id) else strings.getString(id, *args)
 }
 
-private val Night = Color(0xFF0C111D)
-private val Panel = Color(0xFF171F30)
-private val Mint = Color(0xFF63E7C3)
-private val Muted = Color(0xFFA8B5C9)
-private val Violet = Color(0xFFB6AEFF)
-private val Peach = Color(0xFFFFB693)
+private val Dark = darkColorScheme(
+    primary = Color(0xFF63E7C3), onPrimary = Color(0xFF0C111D), secondary = Color(0xFFB6AEFF),
+    background = Color(0xFF0C111D), surface = Color(0xFF171F30), onSurface = Color.White,
+    onSurfaceVariant = Color(0xFFA8B5C9), error = Color(0xFFFFB693), surfaceContainerHigh = Color(0xFF171F30)
+)
+private val Light = lightColorScheme(
+    primary = Color(0xFF006B59), onPrimary = Color.White, secondary = Color(0xFF5944AE),
+    background = Color(0xFFF0F4FA), surface = Color.White, onSurface = Color(0xFF142238),
+    onSurfaceVariant = Color(0xFF475972), error = Color(0xFFA33B0C), surfaceContainerHigh = Color.White
+)
+private val Night @Composable get() = MaterialTheme.colorScheme.background
+private val Panel @Composable get() = MaterialTheme.colorScheme.surface
+private val Mint @Composable get() = MaterialTheme.colorScheme.primary
+private val Muted @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
+private val Violet @Composable get() = MaterialTheme.colorScheme.secondary
+private val Peach @Composable get() = MaterialTheme.colorScheme.error
 
 fun Phase.title() = when (this) {
     Phase.OFF -> R.string.off
@@ -96,6 +106,14 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             var lang by remember { mutableStateOf(prefs.getString("lang", "en")!!) }
+            var light by remember { mutableStateOf(prefs.getBoolean("light", false)) }
+            var automatic by remember { mutableStateOf(prefs.getBoolean("autoQuality", true)) }
+            LaunchedEffect(light) {
+                androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = light
+                    isAppearanceLightNavigationBars = light
+                }
+            }
             val ctx = remember(lang, LocalConfiguration.current) { localized(lang) }
             val state by DnsService.status.collectAsStateWithLifecycle()
             var consent by rememberSaveable { mutableStateOf(false) }
@@ -120,10 +138,7 @@ class MainActivity : ComponentActivity() {
                 LocalContext provides ctx,
                 LocalConfiguration provides ctx.resources.configuration
             ) {
-                MaterialTheme(colorScheme = darkColorScheme(
-                    primary = Mint, onPrimary = Night, secondary = Violet, background = Night,
-                    surface = Panel, onSurface = Color.White, surfaceContainerHigh = Panel
-                )) {
+                MaterialTheme(colorScheme = if (light) Light else Dark) {
                     Surface(Modifier.fillMaxSize(), color = Night) {
                         Dashboard(state, lang, if (state.transport == "cellular") cellular else primary, hosts, mobile, denied, gemini, { routing = true }, change = {
                             lang = it
@@ -133,6 +148,26 @@ class MainActivity : ComponentActivity() {
                             denied = false
                             if (state.running) startService(service(DnsService.STOP)) else consent = true
                         }, edit = { editor = true },
+                            light = light, theme = {
+                                light = !light
+                                prefs.edit { putBoolean("light", light) }
+                            }, automatic = automatic, setAuto = {
+                                automatic = it
+                                prefs.edit { putBoolean("autoQuality", it) }
+                            }, choose = { startService(service(DnsService.CHOOSE).putExtra("server", it)) },
+                            preview = {
+                                val cm = getSystemService(android.net.ConnectivityManager::class.java)
+                                val n = checkNotNull(cm.activeNetwork)
+                                val caps = checkNotNull(cm.getNetworkCapabilities(n))
+                                check(caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN))
+                                val cell = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)
+                                val u = Upstreams(n, if (cell) cellular else primary, parseHosts(hosts), mobile,
+                                    gemini, NetworkProfile(cell))
+                                try {
+                                    compareSites(u.router.reviewHosts, u.router.policy.host, ReviewState(),
+                                        true, android.os.SystemClock.elapsedRealtime(), u::measure)
+                                } finally { withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { u.close() } }
+                            },
                             check = { startService(service(DnsService.CHECK)) },
                             test = { startService(service(DnsService.TEST)) })
                     }
@@ -140,7 +175,8 @@ class MainActivity : ComponentActivity() {
                         onDismissRequest = { consent = false },
                         title = { Text(tr(R.string.consent)) },
                         text = {
-                            Text(if (gemini.extended) tr(R.string.wide_notice, gemini.host) else tr(R.string.notice))
+                            Text((if (gemini.extended) tr(R.string.wide_notice, gemini.host) else tr(R.string.notice)) +
+                                if (automatic) "\n\n" + tr(R.string.auto_detail) else "", Modifier.verticalScroll(rememberScrollState()))
                         },
                         dismissButton = { TextButton({ consent = false }) { Text(tr(R.string.cancel)) } },
                         confirmButton = { Button({
@@ -177,7 +213,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun Dashboard(
     state: Status, lang: String, primary: Provider, hosts: String, mobile: Boolean, denied: Boolean,
-    gemini: GeminiPolicy, chooseGemini: () -> Unit,
+    gemini: GeminiPolicy, chooseGemini: () -> Unit, light: Boolean, theme: () -> Unit,
+    automatic: Boolean, setAuto: (Boolean) -> Unit, choose: (String) -> Unit, preview: suspend () -> ReviewState,
     change: (String) -> Unit, toggle: () -> Unit, edit: () -> Unit, check: () -> Unit, test: () -> Unit
 ) {
     val live = state.phase == Phase.ACTIVE
@@ -193,6 +230,10 @@ private fun Dashboard(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Image(painterResource(R.drawable.ic_unidns), null, Modifier.size(36.dp))
             Text("UniDNS", Modifier.weight(1f).padding(start = 9.dp), fontSize = 23.sp, fontWeight = FontWeight.Bold)
+            val themeName = tr(if (light) R.string.dark_theme else R.string.light_theme)
+            IconButton(theme, Modifier.semantics { contentDescription = themeName }) {
+                Text(if (light) "☾" else "☀", fontSize = 23.sp, color = Violet)
+            }
             val label = tr(R.string.language)
             Row(Modifier.background(Panel, CircleShape).padding(3.dp)) {
                 listOf("en", "ru").forEach { code ->
@@ -230,7 +271,7 @@ private fun Dashboard(
         if (state.phase == Phase.FALLBACK) RetryStatus(state.performance)
         Button(toggle, Modifier.fillMaxWidth().heightIn(min = 50.dp),
             colors = ButtonDefaults.buttonColors(containerColor = if (state.running) Panel else Mint,
-                contentColor = if (state.running) Color.White else Night)) {
+                contentColor = if (state.running) MaterialTheme.colorScheme.onSurface else Night)) {
             Text(tr(if (state.running) R.string.stop else R.string.connect), fontSize = 16.sp)
         }
         Block {
@@ -299,32 +340,8 @@ private fun Dashboard(
                     color = if (last.smart) Violet else Peach, fontSize = 14.sp)
             }
         }
-        Block {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(tr(R.string.services), Modifier.weight(1f), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-                TextButton(check, enabled = live && !state.checking && !state.testing) { Text(tr(R.string.check)) }
-            }
-            services.keys.forEach { name ->
-                val result = state.codes[name]
-                val code = result?.code
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(name, Modifier.weight(1f))
-                    Text(when {
-                        state.checking -> "…"
-                        result == null -> tr(R.string.unchecked)
-                        result.source.isEmpty() -> tr(R.string.dns_error)
-                        code == null -> tr(R.string.failed)
-                        code in 200..299 -> tr(R.string.web_reply, code)
-                        code in 300..399 -> tr(R.string.redirect, code)
-                        else -> "HTTP $code"
-                    }, color = if (result != null && (code == null || code >= 400)) Peach else Muted, fontSize = 14.sp)
-                }
-                if (result != null && result.source.isNotEmpty()) {
-                    Note(route(result.source, result.smart, hosts.isNotEmpty()))
-                }
-            }
-            HorizontalDivider(color = Muted.copy(.2f))
-            Note(tr(R.string.diagnostics))
+        key(hosts, primary, mobile, gemini) {
+            WebsitePanel(state, automatic, setAuto, check, choose, gemini.host, preview)
         }
         LogPanel(state)
         PreviousExit()
@@ -333,10 +350,102 @@ private fun Dashboard(
 }
 
 @Composable
+private fun WebsitePanel(state: Status, automatic: Boolean, setAuto: (Boolean) -> Unit, check: () -> Unit,
+                         choose: (String) -> Unit, pin: String, preview: suspend () -> ReviewState) {
+    val live = state.phase == Phase.ACTIVE
+    val scope = rememberCoroutineScope()
+    var sample by remember(state.running, pin) { mutableStateOf(ReviewState()) }
+    var previewing by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    val review = if (state.running) state.review else sample
+    val pending = state.checking || previewing
+    Block {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(tr(R.string.services), Modifier.weight(1f), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+            TextButton({
+                if (live) check() else scope.launch {
+                    previewing = true
+                    failed = false
+                    try { sample = preview() }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { failed = true; sample = ReviewState() }
+                    finally { previewing = false }
+                }
+            }, enabled = (live || !state.running) && !pending && !state.testing) {
+                Text(tr(if (pending) R.string.scanning else R.string.check))
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(tr(R.string.auto_sites), Modifier.weight(1f), fontWeight = FontWeight.Medium)
+            Switch(checked = automatic, onCheckedChange = setAuto, enabled = !state.running)
+        }
+        Note(tr(R.string.auto_detail))
+        if (pin.isNotBlank()) Note(tr(R.string.site_pin, pin))
+        when {
+            !state.running && failed -> Text(tr(R.string.failed), color = Peach)
+            !state.running && sample.rows.isNotEmpty() -> Note(tr(R.string.preview_sites))
+            live && review.manual -> Text(tr(R.string.manual_sites, review.selected), color = Violet)
+            live && automatic && !pending -> ReviewCountdown(review.clock)
+        }
+        if (review.rows.isNotEmpty() && review.rows.none { row -> row.eligible(pin).any { it.good } })
+            Text(tr(R.string.no_pages), color = Peach)
+        review.rows.forEach { row ->
+            HorizontalDivider(color = Muted.copy(.2f))
+            val selected = live && row.server == review.selected
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text((if (selected) "● " else "") + row.server, fontWeight = FontWeight.SemiBold,
+                        color = if (selected) Mint else MaterialTheme.colorScheme.onSurface)
+                    Note(tr(R.string.updated_site, DateFormat.getTimeInstance(DateFormat.MEDIUM).format(Date(row.updated))))
+                }
+                if (live && !selected && row.replies.values.any { it.code > 0 }) {
+                    TextButton({ choose(row.server) }, enabled = !pending && !state.testing) { Text(tr(R.string.use_server)) }
+                }
+            }
+            row.replies.forEach { (name, site) ->
+                val reason = when (site.reason) {
+                    "region" -> tr(R.string.site_region)
+                    "blocked" -> tr(R.string.site_block)
+                    "redirect" -> tr(R.string.redirect, site.code)
+                    "unknown" -> tr(R.string.site_unknown)
+                    "empty" -> tr(R.string.site_empty)
+                    "timeout" -> tr(R.string.site_timeout)
+                    "dns" -> tr(R.string.dns_error)
+                    "https" -> tr(R.string.failed)
+                    else -> "HTTP ${site.code}"
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, Modifier.weight(.37f), fontSize = 14.sp)
+                    Text(reason + " · " + tr(R.string.latency_ms, site.total), Modifier.weight(.63f),
+                        color = if (site.good && site.total < 2500) Violet else Peach, textAlign = TextAlign.End, fontSize = 14.sp)
+                }
+            }
+        }
+        Note(tr(R.string.diagnostics))
+    }
+}
+
+@Composable
+private fun ReviewCountdown(clock: ReviewClock) {
+    var now by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
+    LaunchedEffect(clock) {
+        while (true) {
+            now = android.os.SystemClock.elapsedRealtime()
+            kotlinx.coroutines.delay(1000)
+        }
+    }
+    fun time(end: Long): String {
+        val sec = ((end - now + 999) / 1000).coerceAtLeast(0)
+        return "${sec / 60}:" + (sec % 60).toString().padStart(2, '0')
+    }
+    Note(tr(R.string.review_time, time(clock.next()), time(clock.all)))
+}
+
+@Composable
 private fun RobinDetails(status: RobinStatus) {
     Column(Modifier.fillMaxWidth().background(Night, RoundedCornerShape(14.dp)).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(tr(R.string.robin_count, status.count), color = Color.White, fontWeight = FontWeight.Medium)
+        Text(tr(R.string.robin_count, status.count), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)
         Note(ROBIN_HOST)
         if (status.count == 0) Note(tr(R.string.robin_wait))
         for ((family, result) in listOf("IPv4" to status.ipv4, "IPv6" to status.ipv6)) {
@@ -395,6 +504,8 @@ private fun PerformancePanel(state: Status) {
     if (data.overloaded > 0) Text(tr(R.string.overloaded, data.overloaded), color = Peach, fontSize = 13.sp)
     data.change?.let {
         val why = tr(when (it.reason) {
+            "manual" -> R.string.use_server
+            "quality" -> R.string.auto_sites
             "rating" -> R.string.better
             "priority" -> R.string.priority_restored
             "unusable_answer" -> R.string.missing_address

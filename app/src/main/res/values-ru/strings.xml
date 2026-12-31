@@ -130,4 +130,21 @@
     <string name="latency_ms">%1$d мс</string>
     <string name="other_queries">Другие домены</string>
     <string name="public_label">Публичный DNS</string>
+    <string name="light_theme">Светлая тема</string>
+    <string name="dark_theme">Тёмная тема</string>
+    <string name="scanning">Проверка…</string>
+    <string name="auto_sites">Автоподбор DNS по отклику сайтов</string>
+    <string name="auto_detail">При автоподборе UniDNS проверяет ChatGPT, Claude и Gemini при подключении, активный DNS каждые 2 мин и всю очередь каждые 5 мин. Это расходует трафик. Изменить можно после отключения.</string>
+    <string name="site_pin">В этих проверках Gemini использует только %1$s.</string>
+    <string name="preview_sites">Предпросмотр. DNS не менялся.</string>
+    <string name="manual_sites">Выбран вручную · %1$s. Кнопка «Проверить» вернёт подбор. Резерв при сбое DNS работает.</string>
+    <string name="no_pages">Подходящих страниц для автоподбора нет.</string>
+    <string name="updated_site">Обновлено в %1$s</string>
+    <string name="use_server">Выбрать</string>
+    <string name="site_region">Регион</string>
+    <string name="site_block">Отказ</string>
+    <string name="site_unknown">Неясно</string>
+    <string name="site_empty">Пустой ответ</string>
+    <string name="site_timeout">Тайм-аут</string>
+    <string name="review_time">Проверка через %1$s · Все серверы через %2$s</string>
 </resources>

@@ -130,4 +130,21 @@
     <string name="latency_ms">%1$d ms</string>
     <string name="other_queries">Other domains</string>
     <string name="public_label">Public DNS</string>
+    <string name="light_theme">Light theme</string>
+    <string name="dark_theme">Dark theme</string>
+    <string name="scanning">Checking…</string>
+    <string name="auto_sites">Choose DNS by website response</string>
+    <string name="auto_detail">When enabled, UniDNS checks ChatGPT, Claude and Gemini on connection, the active DNS every 2 min and all servers every 5 min. This uses data. Change while disconnected.</string>
+    <string name="site_pin">Gemini only uses %1$s in these checks.</string>
+    <string name="preview_sites">Preview only. DNS unchanged.</string>
+    <string name="manual_sites">Manual selection · %1$s. Tap Check to resume selection. DNS failover stays on.</string>
+    <string name="no_pages">No suitable pages detected for automatic selection.</string>
+    <string name="updated_site">Updated at %1$s</string>
+    <string name="use_server">Use DNS</string>
+    <string name="site_region">Region</string>
+    <string name="site_block">Blocked</string>
+    <string name="site_unknown">Unknown</string>
+    <string name="site_empty">Empty</string>
+    <string name="site_timeout">Timeout</string>
+    <string name="review_time">Next check in %1$s · All servers in %2$s</string>
 </resources>

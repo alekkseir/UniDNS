@@ -28,10 +28,12 @@ class CustomDnsTest {
     }
 
     @Test fun sixPresetsLeaveRoomForTwoCustomHosts() {
-        val all = presets + listOf("one.example", "two.example")
+        val selected = presets.take(6)
+        val all = selected + listOf("one.example", "two.example")
+        assertEquals(9, presets.distinct().size)
         assertTrue("free.pereval.top" in presets && "dns.magicdns.ru" in presets)
         assertEquals(all, parseHosts(all.joinToString(", ")))
-        assertNull(inputIssue("one.example", presets))
+        assertNull(inputIssue("one.example", selected))
         assertEquals(DnsIssue.FULL, inputIssue("another.example", all))
         assertEquals(GeminiPolicy(), GeminiPolicy("two.example", true).validated(all.dropLast(1), true))
     }

@@ -60,7 +60,7 @@ internal fun groupFor(name: String, mobile: Boolean, extended: Boolean): Group {
 internal const val MAX_HOSTS = 8
 internal val presets = listOf(
     "dns.geohide.ru", "dns.malw.link", "dns.dns-ai.ru", "d.webshiftvpn.ru",
-    "free.pereval.top", "dns.magicdns.ru"
+    "free.pereval.top", "dns.magicdns.ru", "xbox-dns.ru", "dns.comss.one", "dns.bezmezhau.com"
 )
 
 fun parseHosts(input: String): List<String> {
@@ -107,7 +107,6 @@ object Wire {
 class Resolver(val name: String, val exchange: (ByteArray) -> ByteArray)
 data class Answer(val source: String, val data: ByteArray, val smart: Boolean, val cached: Boolean = false)
 
-data class SiteCheck(val source: String, val smart: Boolean, val code: Int? = null)
 data class MobileRoute(val source: String, val smart: Boolean)
 
 // Only retain the resolver and record status for one fixed endpoint. A late
@@ -142,6 +141,28 @@ class Router(
     private val hosts = smart.map { it.name }
     private val selected = smart.filter { it.name == this.policy.host }
     private val gemini = selected.ifEmpty { smart }
+    private val websitePool = smart.ifEmpty { regular }
+    val reviewHosts = websitePool.map { it.name }
+    internal data class Choice(val server: String, val manual: Boolean)
+    private val preferred = AtomicReference(Choice("", false))
+    internal fun choice() = preferred.get()
+    internal fun choose(expected: Choice, server: String, manual: Boolean): Boolean {
+        require(server in reviewHosts)
+        if (!preferred.compareAndSet(expected, Choice(server, manual))) return false
+        val reason = if (manual) "manual" else "quality"
+        publish(if (smart.isEmpty()) current else special, server, reason, null)
+        Diagnostics.event("QUALITY resolver=${resolverLabel(server, hosts)} reason=$reason")
+        return true
+    }
+
+    internal fun direct(server: String, host: String): Message {
+        require(host in services.values && (host != services["Gemini"] || policy.host.isEmpty() || policy.host == server))
+        val resolver = websitePool.first { it.name == server }
+        val bytes = Wire.query(host)
+        val q = Wire.request(bytes)
+        return Wire.valid(q, resolver.exchange(bytes)).also { require(usableAddress(it)) }
+    }
+
     private val cooldowns = Cooldowns()
     internal var profile = NetworkProfile()
     @Volatile var lastSwitch: SwitchInfo? = null
@@ -269,7 +290,12 @@ class Router(
         }
         val time = now()
         val ready = pool.filter { cooldowns.remaining(group to it.name, time) == 0L }
-        val choices = if (probe) ready + (pool - ready.toSet()) else profile.ranked(group, ready, time)
+        val baseline = if (probe) ready + (pool - ready.toSet()) else profile.ranked(group, ready, time)
+        val shared = if (smart.isEmpty()) group == Group.PUBLIC else
+            group == Group.AI || group == Group.GEMINI && policy.host.isEmpty()
+        val choice = preferred.get()
+        val choices = if (shared && choice.server.isNotBlank())
+            baseline.sortedBy { it.name != choice.server } else baseline
         if (trace != null) for (resolver in pool - choices.toSet()) {
             val remaining = cooldowns.remaining(group to resolver.name, time)
             trace.log(resolver.name, "skip=cooldown remaining_ms=$remaining")
@@ -287,7 +313,12 @@ class Router(
             val key = group to resolver.name
             val start = now()
             fun selected(data: ByteArray, cached: Boolean): Answer {
-                if (publish) publish(active, resolver.name, reason, trace)
+                if (publish && shared && choice.server.isNotEmpty()) {
+                    // A late packet cannot undo a new manual or scheduled selection.
+                    if (choice.server != resolver.name && preferred.compareAndSet(choice, Choice(resolver.name, false))) {
+                        publish(if (smart.isEmpty()) current else special, resolver.name, "exchange_failure", trace)
+                    }
+                } else if (publish && (!shared || preferred.get() === choice)) publish(active, resolver.name, reason, trace)
                 return Answer(resolver.name, data, group != Group.PUBLIC, cached)
             }
             if (cacheKey != null && cache != null) {

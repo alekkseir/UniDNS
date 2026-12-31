@@ -49,13 +49,14 @@ data class Status(
     val underlying: Network? = null, val performance: Performance = Performance(),
     val testing: Boolean = false, val tests: Map<String, Map<String, Boolean>> = emptyMap(),
     val robin: RobinStatus = RobinStatus(),
-    val codes: Map<String, SiteCheck> = emptyMap(), val lastMobile: MobileRoute? = null, val smartFallback: Boolean = false
+    val review: ReviewState = ReviewState(), val lastMobile: MobileRoute? = null, val smartFallback: Boolean = false
 ) {
     val running get() = phase != Phase.OFF && phase != Phase.ERROR
 }
 
 class DnsService : VpnService() {
     companion object {
+        const val CHOOSE = "io.github.alekkseir.unidns.CHOOSE"
         const val TEST = "io.github.alekkseir.unidns.TEST"
         const val CHECK = "io.github.alekkseir.unidns.CHECK"
         const val RELOAD = "io.github.alekkseir.unidns.RELOAD"
@@ -149,12 +150,13 @@ class DnsService : VpnService() {
                 reset()
                 selectNetwork()
             }
-            if (intent?.action == CHECK) checkServices()
+            if (intent?.action == CHECK) checkServices(true)
+            if (intent?.action == CHOOSE) chooseServer(intent.getStringExtra("server").orEmpty())
             if (intent?.action == TEST) testResolvers()
             if (intent?.action == LANGUAGE) notifications.notify(1, notification())
             return START_STICKY
         }
-        if (intent?.action in listOf(LANGUAGE, CHECK, TEST, RELOAD)) {
+        if (intent?.action in listOf(LANGUAGE, CHECK, TEST, RELOAD, CHOOSE)) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -255,7 +257,7 @@ class DnsService : VpnService() {
                     closeTunnel()
                     diagnostics?.cancel()
                     val state = stats.snapshot(status.value, u)
-                    update(state.copy(phase = Phase.FALLBACK, checking = false, testing = false, dns = "",
+                    update(state.copy(phase = Phase.FALLBACK, review = ReviewState(), checking = false, testing = false, dns = "",
                         performance = state.performance.copy(retryAt = SystemClock.elapsedRealtime() + step.waitMs,
                             confirming = healthy)))
                     delay(step.waitMs)
@@ -265,6 +267,9 @@ class DnsService : VpnService() {
                 if (tunnel == null) {
                     try {
                         attach(next, u)
+                        val choice = u.router.choice()
+                        update(status.value.copy(review = ReviewState(selected = choice.server, manual = choice.manual)))
+                        scheduleReview(u)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (e: Exception) {
@@ -411,7 +416,12 @@ class DnsService : VpnService() {
     private fun report(u: Upstreams) {
         if (session === u && tunnel != null) {
             if (SystemClock.elapsedRealtime() - attachedAt > 30_000) interfaceFailures = 0
-            update(stats.snapshot(status.value, u).copy(phase = Phase.ACTIVE))
+            val state = stats.snapshot(status.value, u).copy(phase = Phase.ACTIVE)
+            val choice = u.router.choice()
+            if (choice.server.isNotEmpty() && state.review.selected != choice.server && !state.checking) {
+                update(state.copy(review = state.review.copy(selected = choice.server, manual = choice.manual, clock = ReviewClock())))
+                scheduleReview(u)
+            } else update(state)
         }
     }
 
@@ -435,22 +445,75 @@ class DnsService : VpnService() {
         }
     }
 
-    private fun checkServices() {
+    private var schedule: Job? = null
+
+    private fun scheduleReview(u: Upstreams) {
+        schedule?.cancel()
+        if (!prefs.getBoolean("autoQuality", true) || tunnel == null) return
+        schedule = scope.launch {
+            while (session === u && tunnel != null) {
+                val state = status.value
+                val choice = u.router.choice()
+                if (choice.manual) return@launch
+                val wait = state.review.clock.next() - SystemClock.elapsedRealtime()
+                if (wait > 0) delay(wait)
+                else if (diagnostics?.isActive == true) delay(1000)
+                else {
+                    checkServices(false)
+                    return@launch
+                }
+            }
+        }
+    }
+
+    private fun chooseServer(server: String) {
+        val u = session ?: return
+        val state = status.value
+        if (tunnel == null || state.checking || state.testing || server !in u.router.reviewHosts) return
+        if (!state.review.rows.any { it.server == server && it.replies.values.any { sample -> sample.code > 0 } }) return
+        if (!u.router.choose(u.router.choice(), server, true)) return
+        schedule?.cancel()
+        update(state.copy(review = state.review.copy(selected = server, manual = true, failures = 0)))
+        report(u)
+    }
+
+    private fun checkServices(requested: Boolean) {
         val u = session ?: return
         if (tunnel == null || diagnostics?.isActive == true) return
-        update(status.value.copy(checking = true, codes = emptyMap()))
+        val router = u.router
+        val choice = router.choice()
+        if (choice.manual && !requested) return
+        val start = SystemClock.elapsedRealtime()
+        val previous = status.value.review.copy(selected = choice.server)
+        val full = requested || start >= previous.clock.all
+        update(status.value.copy(checking = true))
         diagnostics = scope.launch {
-            val codes = services.map { (name, host) ->
-                async(Dispatchers.IO) { name to runCatching { u.check(host) }.getOrDefault(SiteCheck("", false)) }
-            }.awaitAll().toMap()
-            if (u === session && tunnel != null) {
-                update(status.value.copy(checking = false, codes = codes))
-                report(u)
+            try {
+                val next = compareSites(router.reviewHosts, router.policy.host, previous, full, start, u::measure)
+                ensureActive()
+                ensureActiveSession(u)
+                if (tunnel == null) return@launch
+                val accepted = router.choose(choice, next.selected, false)
+                val latest = router.choice()
+                update(status.value.copy(review = if (accepted) next else next.copy(
+                    selected = latest.server, manual = latest.manual, clock = ReviewClock())))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                Diagnostics.event("QUALITY failure=${errorLabel(e)}")
+                update(status.value.copy(review = previous.copy(clock = previous.clock.after(start, true))))
+            } finally {
+                if (isActive && session === u && tunnel != null) {
+                    update(status.value.copy(checking = false))
+                    report(u)
+                    scheduleReview(u)
+                }
             }
         }
     }
 
     private fun closeTunnel() {
+        schedule?.cancel()
         val previous = tunnel
         tunnel = null
         if (previous != null) cleanup.launch { runCatching { previous.close() } }
