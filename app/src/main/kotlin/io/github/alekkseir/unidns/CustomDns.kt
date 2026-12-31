@@ -69,6 +69,7 @@ internal fun checkCustomDns(cm: ConnectivityManager, underlying: Network?, host:
     val caps = cm.getNetworkCapabilities(net) ?: return DnsIssue.NETWORK
     if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
         !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return DnsIssue.NETWORK
-    val client = DotClient(net)
-    return validateServer { client.exchange(host, it) }
+    return DotClient(net, caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)).use { client ->
+        validateServer { client.exchange(host, it) }
+    }
 }

@@ -22,6 +22,7 @@ internal class NetworkPool<T : Any> {
     }
 
     fun isCellular(key: T) = entries[key]?.preference == 1
+    fun usable(key: T) = entries[key]?.let { !it.blocked && it.preference != null && it.strict == false } == true
     val selected: T? get() = entries.filterValues {
         !it.blocked && it.preference != null && it.strict == false
     }.minByOrNull { it.value.preference!! }?.key

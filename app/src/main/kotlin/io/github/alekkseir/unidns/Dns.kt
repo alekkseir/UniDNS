@@ -1,7 +1,10 @@
 package io.github.alekkseir.unidns
 
 import org.xbill.DNS.*
-import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -102,7 +105,7 @@ object Wire {
 }
 
 class Resolver(val name: String, val exchange: (ByteArray) -> ByteArray)
-data class Answer(val source: String, val data: ByteArray, val smart: Boolean)
+data class Answer(val source: String, val data: ByteArray, val smart: Boolean, val cached: Boolean = false)
 
 data class SiteCheck(val source: String, val smart: Boolean, val code: Int? = null)
 data class MobileRoute(val source: String, val smart: Boolean)
@@ -139,7 +142,10 @@ class Router(
     private val hosts = smart.map { it.name }
     private val selected = smart.filter { it.name == this.policy.host }
     private val gemini = selected.ifEmpty { smart }
-    private val retryAt = ConcurrentHashMap<Pair<Group, String>, Long>()
+    private val cooldowns = Cooldowns()
+    internal var profile = NetworkProfile()
+    @Volatile var lastSwitch: SwitchInfo? = null
+        private set
     val current = AtomicReference("")
     val special = AtomicReference("")
     private val geminiCurrent = AtomicReference("")
@@ -154,6 +160,39 @@ class Router(
     // counters independent so a Gemini outage cannot sideline the ChatGPT resolver.
     fun resolve(bytes: ByteArray, probe: Boolean = false): Answer? =
         resolve(bytes, if (probe) "health" else "device")
+
+    internal fun device(batch: QueryBuffer.Batch, cache: AddressCache): Answer? {
+        val route = group(batch.q.question.name.toString())
+        val trace = Diagnostics.lookup(batch.q, "device", route, hosts)
+        return resolveQuery(batch.first.query, batch.q, route, false, trace, cache, batch.key)
+    }
+
+    // During an outage probe both public paths concurrently with the fixed health
+    // name only. Commit one winner in preference order, regardless of completion order.
+    internal suspend fun confirmPublic(): Boolean = coroutineScope {
+        val replies = regular.map { resolver ->
+            async(Dispatchers.IO) {
+                val bytes = Wire.query("example.com")
+                val q = Wire.request(bytes)
+                val trace = Diagnostics.lookup(q, "health", Group.PUBLIC, hosts)
+                attempt(listOf(resolver), bytes, q, Group.PUBLIC, true, trace, publish = false)
+            }
+        }.awaitAll()
+        val winner = replies.firstOrNull { it != null } ?: return@coroutineScope false
+        publish(current, winner.source, if (winner.source == regular.first().name) "priority" else "exchange_failure", null)
+        true
+    }
+
+    private fun publish(active: AtomicReference<String>, name: String, reason: String, trace: LookupTrace?) {
+        val before = active.getAndSet(name)
+        if (before.isNotEmpty() && before != name) {
+            switches.incrementAndGet()
+            lastSwitch = SwitchInfo(before, name, reason)
+            val change = "switch_from=${resolverLabel(before, hosts)} reason=$reason"
+            if (trace != null) trace.log(name, change)
+            else Diagnostics.event("DNS resolver=${resolverLabel(name, hosts)} $change")
+        }
+    }
 
     // A user-requested test of each saved provider. A pinned Gemini target
     // stays on that provider. Never fall back or touch live routing state.
@@ -193,8 +232,10 @@ class Router(
     }
 
     private fun resolveQuery(
-        bytes: ByteArray, q: Message, route: Group, probe: Boolean, trace: LookupTrace?
+        bytes: ByteArray, q: Message, route: Group, probe: Boolean, trace: LookupTrace?,
+        cache: AddressCache? = null, cacheKey: QuestionKey? = null
     ): Answer? {
+        val began = now()
         val pool = when (route) {
             Group.GEMINI -> gemini
             Group.AI -> smart
@@ -202,18 +243,22 @@ class Router(
             Group.PUBLIC -> emptyList()
         }
         if (pool.isNotEmpty()) {
-            val result = attempt(pool, bytes, q, route, false, trace)
+            val result = attempt(pool, bytes, q, route, false, trace, cache, cacheKey,
+                retryBefore = began + 6000)
             if (route == Group.AI || route == Group.GEMINI) smartFallback = result == null
             if (result != null) return result
             trace?.log("", "fallback=public")
         }
-        return attempt(regular, bytes, q, Group.PUBLIC, probe, trace).also {
+        return attempt(regular, bytes, q, Group.PUBLIC, probe, trace, cache, cacheKey,
+            retryBefore = began + 9000).also {
             if (it == null) trace?.log("", "result=exhausted")
         }
     }
 
     private fun attempt(
-        pool: List<Resolver>, bytes: ByteArray, q: Message, group: Group, probe: Boolean, trace: LookupTrace?
+        pool: List<Resolver>, bytes: ByteArray, q: Message, group: Group, probe: Boolean, trace: LookupTrace?,
+        cache: AddressCache? = null, cacheKey: QuestionKey? = null, publish: Boolean = true,
+        retryBefore: Long = Long.MAX_VALUE
     ): Answer? {
         val ai = group == Group.AI || group == Group.GEMINI
         val active = when (group) {
@@ -223,38 +268,64 @@ class Router(
             Group.OTHER -> otherCurrent
         }
         val time = now()
-        val ready = pool.filter { (retryAt[group to it.name] ?: Long.MIN_VALUE) <= time }
-        val choices = if (ready.isEmpty() && probe) pool else ready
+        val ready = pool.filter { cooldowns.remaining(group to it.name, time) == 0L }
+        val choices = if (probe) ready + (pool - ready.toSet()) else profile.ranked(group, ready, time)
         if (trace != null) for (resolver in pool - choices.toSet()) {
-            val remaining = ((retryAt[group to resolver.name] ?: time) - time).coerceAtLeast(0)
+            val remaining = cooldowns.remaining(group to resolver.name, time)
             trace.log(resolver.name, "skip=cooldown remaining_ms=$remaining")
         }
-        for (resolver in choices) {
+        var reason = when {
+            choices.firstOrNull() != ready.firstOrNull() -> "rating"
+            choices.firstOrNull() != pool.firstOrNull() -> "cooldown"
+            else -> "priority"
+        }
+        for ((index, resolver) in choices.withIndex()) {
+            if (index > 0 && !probe && now() >= retryBefore) {
+                trace?.log(resolver.name, "skip=retry_budget")
+                break
+            }
             val key = group to resolver.name
+            val start = now()
+            fun selected(data: ByteArray, cached: Boolean): Answer {
+                if (publish) publish(active, resolver.name, reason, trace)
+                return Answer(resolver.name, data, group != Group.PUBLIC, cached)
+            }
+            if (cacheKey != null && cache != null) {
+                cache.get(resolver.name, cacheKey, q.header.id, start)?.let {
+                    trace?.log(resolver.name, "cache=hit")
+                    return selected(it, true)
+                }
+            }
             try {
                 trace?.log(resolver.name, "attempt=$group")
                 val data = resolver.exchange(bytes)
                 val response = Wire.valid(q, data)
-                if (probe) require(response.getSection(Section.ANSWER).any { it is ARecord })
+                if (probe) require(usableAddress(response))
                 if (ai && response.rcode == Rcode.NXDOMAIN) {
+                    reason = "unusable_answer"
                     trace?.log(resolver.name, "reject=NXDOMAIN")
                     continue
                 }
                 // Some resolvers intentionally omit AAAA. Do not retry those over public DNS.
                 if (ai && q.question.type == Type.A &&
                     response.getSection(Section.ANSWER).none { it is ARecord || it is CNAMERecord }) {
+                    reason = "unusable_answer"
                     trace?.log(resolver.name, "reject=empty_A")
                     continue
                 }
                 trace?.log(resolver.name, "answer=${Rcode.string(response.rcode)} " +
                     "matching_records=${response.getSection(Section.ANSWER).count { it.type == q.question.type }}")
-                retryAt.remove(key)
-                val before = active.getAndSet(resolver.name)
-                if (before.isNotEmpty() && before != resolver.name) switches.incrementAndGet()
-                return Answer(resolver.name, data, group != Group.PUBLIC)
+                val end = now()
+                cooldowns.success(key, end)
+                profile.record(group, resolver.name, end - start, true, end)
+                if (cacheKey != null) cache?.put(resolver.name, cacheKey, response, end)
+                return selected(data, false)
             } catch (e: Exception) {
-                trace?.log(resolver.name, "failure=${errorLabel(e)} cooldown_ms=30000")
-                retryAt[key] = now() + 30_000L
+                val end = now()
+                val remaining = cooldowns.fail(key, start, end)
+                if (remaining > 0) profile.record(group, resolver.name, end - start, false, end)
+                reason = "exchange_failure"
+                trace?.log(resolver.name, "failure=${errorLabel(e)} cooldown_ms=$remaining")
             }
         }
         return null

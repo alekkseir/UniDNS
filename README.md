@@ -1,6 +1,6 @@
 # UniDNS
 
-**Automatic DNS failover for Android 9 and later** · 0.1.6-alpha · English / Russian
+**Automatic DNS failover for Android 9 and later** · 0.1.7-alpha · English / Russian
 
 UniDNS keeps a backup DNS resolver ready on Wi-Fi and mobile data. If a resolver stops answering, the app tries another provider. If both public resolvers fail, it closes the local VPN interface so Android can use the network’s own DNS while UniDNS checks for recovery.
 
@@ -11,7 +11,7 @@ The app uses Android’s VPN permission to receive DNS queries on the phone. It 
 1. Open [Android builds](https://github.com/alekkseir/UniDNS/actions/workflows/android.yml), choose a successful run on `main` and download **UniDNS-debug** under **Artifacts** while signed into GitHub. Extract the ZIP and open `app-debug.apk` on your phone. This is a test build. Different debug signing keys can require uninstalling an earlier build first, which clears preferences.
 2. In Android network settings, set **Private DNS** to **Automatic**. On Samsung, look under **Connections → More connection settings → Private DNS**. Leave **Block connections without VPN** off. Android allows one VPN per profile, so starting UniDNS can disconnect another VPN.
 3. Open UniDNS. Tap **EN** or **RU** to switch languages immediately. The app starts in English and remembers your choice.
-4. Optionally tap **Edit** to select the preferred public resolver and add trusted Smart DNS hosts. Save your changes.
+4. Optionally tap **Edit** to choose separate public resolvers for **Wi-Fi / Ethernet** and **Mobile data** and add trusted Smart DNS hosts. Save your changes.
 5. Tap **Connect**, review the DNS disclosure and approve Android’s VPN request. Allow notifications to access **Stop** from the notification. A VPN key icon is expected.
 6. Look for **DNS is active** and open a site. The query counter tracks DNS requests handled by UniDNS. Cached names and apps using their own encrypted DNS may bypass the counter.
 7. Tap **Stop** to return to Android networking. You can also use **Edit** while connected. Saving resets the local DNS session and runs a new health check.
@@ -20,7 +20,15 @@ For startup after a reboot, Android’s **Always-on VPN** setting can start UniD
 
 ## Stopping and reconnecting
 
-**Stop** ends DNS processing and leaves the dashboard open. Turning off Wi-Fi and mobile data should show **Waiting for internet**. UniDNS waits for a validated network, then rechecks the resolver before rebuilding the local VPN. A brief transition between Wi-Fi and cellular can reset counters.
+**Stop** ends DNS processing and leaves the dashboard open. Turning off Wi-Fi and mobile data should show **Waiting for internet**. UniDNS waits for a validated network, then rechecks the resolver before rebuilding the local VPN. When two usable networks overlap, UniDNS checks the new one before retiring the old tunnel. If the old network disappears first, Android handles DNS until the new network passes its initial check. A network or settings change starts a fresh session with an empty address cache.
+
+## What changed in 0.1.7
+
+- **Separate network preferences.** An upgrade uses your previous public provider on both network types until you change one. Your Smart DNS list, Gemini pin and extended mode stay shared. No new resolver receives your queries automatically.
+- **Adaptive timeouts.** Public DNS starts with a 2.6 s timeout on Wi-Fi / Ethernet and 4.5 s on mobile. Recent response times and failures adjust these within 2–6 s and 3.5–6 s respectively. These are per-attempt limits. A full lookup can take longer.
+- **Burst handling.** UniDNS runs 8–16 exchanges at a time, queues up to 112 distinct outstanding queries and caps pending packets at 256. Compatible simultaneous requests share one upstream exchange. Each caller gets its own transaction ID and port. The app attempts to return SERVFAIL on overflow or after four seconds waiting in the queue.
+- **Local cache.** Up to 256 positive IPv4 and IPv6 answers are kept in memory per tunnel. Entries are specific to the resolver and query. They expire at the shortest answer TTL or five minutes, whichever comes first. The remaining TTL decreases on cache hits. Negative replies, failures, signed records and requests with EDNS options are excluded. Health checks and manual tests bypass this cache. DNS over HTTPS uses pooled connections. UniDNS can also reuse an authenticated DNS-over-TLS connection to the same host within 20 seconds of its previous exchange.
+- **DNS statistics.** Expand this row below the counters to see the network session duration, reply percentage, successful response times, errors, cache hits, merged requests and last DNS switch. Device counters include cache hits and valid negative DNS replies. The provider breakdown includes live upstream attempts and health checks, grouped by rule and network type, with smoothed latency. It stays in memory across handovers until you stop or edit settings. The app does not store Wi-Fi names, carrier identifiers or browsing history in this profile.
 
 Starting with 0.1.2, Android 11 and newer can show a previous crash or application-not-responding event near the version label. The app reads its own recent process exit history locally. It shows the latest recorded crash or freeze from the last seven days, which may belong to a previous version. The time helps distinguish an old event from a new failure. No stack trace or process history is uploaded.
 
@@ -30,16 +38,16 @@ Starting with 0.1.2, Android 11 and newer can show a previous crash or applicati
 | --- | --- |
 | Start or network change | Waits for a validated non-VPN network and checks an A record for `example.com` before opening the DNS route. |
 | Ordinary lookup in default mode | Sends a DNS-over-HTTPS POST to Cloudflare or Google. The other provider serves as backup. |
-| Resolver error | Tries the next provider and places the failed endpoint on a 30-second cooldown. Ordinary DNS accepts a normal “name does not exist” reply. AI lookups can try another provider. |
-| Public DNS outage | Rechecks the public resolvers, removes the VPN interface on failed health checks and retries about every 15 seconds. Android’s fallback DNS may be unencrypted. |
-| Normal operation | Checks public DNS about once per minute and requests an earlier check when a lookup exhausts the pool. |
+| Resolver error | Tries the next provider and temporarily skips the failed endpoint for that rule, starting at five seconds and doubling up to five minutes. Ordinary DNS accepts a normal “name does not exist” reply. AI lookups can try another provider. |
+| Public DNS outage | Confirms a failed routine check before closing an active tunnel. When a real lookup exhausts its choices, UniDNS checks both public providers in parallel using only `example.com`. If both fail, the tunnel closes. The service retries after 5, 10, 20, 30 and then 60 seconds. Two consecutive successful rounds are required to reconnect. Android’s fallback DNS may be unencrypted. |
+| Normal operation | Checks every minute initially, then every three minutes when stable or every five minutes with the screen off. Failed lookups trigger earlier checks. |
 | Internet connection lost | Waits for a validated network. Changing DNS cannot repair a radio or ISP outage. |
 
 Public endpoints are [Cloudflare](https://cloudflare-dns.com/dns-query) and [Google Public DNS](https://dns.google/dns-query). The preferred endpoint is tried first when available. Timings are approximate and depend on Android scheduling and network timeouts.
 
 ## Optional Smart DNS for AI services
 
-Smart DNS starts **empty**. Standard DNS alone does not change your public IP or guarantee access to a service. UniDNS 0.1.6 supports a priority list of up to eight DNS-over-TLS hosts. Existing lists retain their order.
+Smart DNS starts **empty**. Standard DNS alone does not change your public IP or guarantee access to a service. UniDNS supports a priority list of up to eight DNS-over-TLS hosts. Existing lists retain their order.
 
 ### Manage the list
 
@@ -51,9 +59,9 @@ Smart DNS starts **empty**. Standard DNS alone does not change your public IP or
 
 ### How automatic switching works
 
-Each new matching device lookup starts with the first eligible provider in the list. If the first server times out or cannot establish TLS, UniDNS immediately tries the next eligible entry. For the next 30 seconds it skips the failed server for that group. A new lookup after the cooldown starts at the top again. ChatGPT and Claude share a cooldown group. Gemini and extended-mode lookups each have separate groups. A network or settings change starts a fresh session.
+Each new matching device lookup starts with the first eligible provider in the list. If the first server times out or cannot establish TLS, UniDNS immediately tries the next eligible entry. After two or more consecutive failures, a recently successful backup can take priority for up to a minute. Backup ranking considers latency, reliability and recency on this network type. The saved order is unchanged. The next eligible lookup retries the preferred host when its pause and temporary demotion expire. ChatGPT and Claude share a cooldown group. Gemini and extended-mode lookups each have separate groups. A network or settings change starts a fresh session.
 
-UniDNS stops on the first acceptable reply. For AI names, NXDOMAIN or an empty A response without a CNAME advances to the next server without a 30-second penalty. An empty AAAA response can be intentional. If the Smart DNS list is exhausted, UniDNS tries the two public providers in preference order. Longer lists can increase delays. A specific Gemini pin bypasses all other Smart DNS entries for Gemini. Select **Use AI list order** for the full queue.
+UniDNS stops on the first acceptable reply. For AI names, NXDOMAIN or an empty A response without a CNAME advances to the next server without a cooldown. An empty AAAA response can be intentional. If the Smart DNS list is exhausted, UniDNS tries eligible public resolvers. To avoid a long chain of timeouts, the app stops starting additional Smart DNS attempts after six seconds and additional public attempts after nine seconds from the start of the lookup. The first public rescue attempt is still allowed when eligible. In-flight attempts can finish later. A specific Gemini pin bypasses all other Smart DNS entries for Gemini. Select **Use AI list order** for the full queue.
 
 Switching works with recording off. It only acts on DNS exchanges. HTTP 403, Gemini 1060, a stalled chat or a cached connection cannot trigger a switch if DNS succeeded. No Android Private DNS setting is changed.
 
@@ -132,6 +140,9 @@ Lines carry UTC timestamps. Follow a single lookup by its local id. The elapsed 
 | `group`, `target`, `type` | Selected rule, service label and DNS record type, including A and AAAA |
 | `attempt`, `failure`, `skip=cooldown` | A resolver attempt, a failed exchange or a temporary skip. DoT failures can identify bootstrap, TCP port 853, TLS or DNS I/O. |
 | `fallback=public`, `answer`, `matching_records`, `result=exhausted` | Switch to ordinary DNS, validated DNS reply, count of records of the requested type or exhaustion of all choices |
+| `HEALTH`, `reason`, `next_ms` | Check outcome and planned delay until the next check |
+| `cache=hit`, `merged`, `queue_full`, `queue_expired` | Cache reuse, duplicates combined and overload signals |
+| `switch_from`, `skip=retry_budget` | Previous provider and switch reason, or a retry skipped after the time budget |
 | `NETWORK`, `VPN`, `TUN` | Network selection or loss, service state and virtual interface errors |
 | `HTTPS`, `MARK` | Manual website check or user marker |
 
@@ -162,8 +173,8 @@ On Windows use `gradlew.bat testDebugUnitTest lintDebug assembleDebug`. The APK 
 - Add a custom DoT host, test invalid input and duplicates, reorder the list and check both cancel and confirm when removing the pinned host. Save, reopen and check the order.
 - Record a failed connection, mark it, stop, export, reopen the TXT and verify redaction. Clear the local log and confirm the exported copy remains.
 - Switch EN → RU → EN while connected. Confirm the notification and screen change without dropping the VPN.
-- Browse ordinary sites, then switch from Wi-Fi to mobile data and back. Check the resolver and query count.
+- Pick different public providers for Wi-Fi and mobile data. Switch networks in both directions. Check the selected provider, DNS statistics and fresh session counters. Confirm a pinned Gemini host remains selected.
 - Use an unreachable test DoT host for the AI list. Ordinary sites should keep working. Clear the host after testing.
-- On a controlled test network, make both public resolvers unreachable and check that Android DNS resumes. Restore connectivity and verify automatic recovery.
+- On a controlled test network, make both public resolvers unreachable and check that Android DNS resumes. Restore connectivity for one probe, interrupt it and verify that Android DNS stays active. Restore it again and verify reconnection only after two successful rounds.
 - Disable both mobile data and Wi-Fi, wait for **Waiting for internet**, then reconnect. Check that the dashboard stays open and restarts DNS.
 - Stop the service and verify the VPN icon disappears and the system Private DNS preference stays unchanged.

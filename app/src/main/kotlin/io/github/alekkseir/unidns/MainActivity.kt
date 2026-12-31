@@ -101,6 +101,7 @@ class MainActivity : ComponentActivity() {
             var consent by rememberSaveable { mutableStateOf(false) }
             var editor by rememberSaveable { mutableStateOf(false) }
             var primary by remember { mutableStateOf(Provider.valueOf(prefs.getString("provider", Provider.CLOUDFLARE.name)!!)) }
+            var cellular by remember { mutableStateOf(Provider.valueOf(prefs.getString("cellProvider", primary.name)!!)) }
             var mobile by remember { mutableStateOf(prefs.getBoolean("mobile", false)) }
             var hosts by remember { mutableStateOf(prefs.getString("hosts", "")!!) }
             var gemini by remember { mutableStateOf(geminiPolicy().validated(parseHosts(hosts), mobile)) }
@@ -124,7 +125,7 @@ class MainActivity : ComponentActivity() {
                     surface = Panel, onSurface = Color.White, surfaceContainerHigh = Panel
                 )) {
                     Surface(Modifier.fillMaxSize(), color = Night) {
-                        Dashboard(state, lang, primary, hosts, mobile, denied, gemini, { routing = true }, change = {
+                        Dashboard(state, lang, if (state.transport == "cellular") cellular else primary, hosts, mobile, denied, gemini, { routing = true }, change = {
                             lang = it
                             prefs.edit { putString("lang", it) }
                             if (state.running) startService(service(DnsService.LANGUAGE))
@@ -153,12 +154,14 @@ class MainActivity : ComponentActivity() {
                         persistPolicy(it)
                         routing = false
                     }
-                    if (editor) Editor(primary, hosts, mobile, gemini.host, { editor = false }) { p, h, m ->
+                    if (editor) Editor(primary, cellular, hosts, mobile, gemini.host, { editor = false }) { p, c, h, m ->
+                        cellular = c
                         mobile = m
                         primary = p
                         hosts = h
                         prefs.edit {
                             putString("provider", p.name)
+                            putString("cellProvider", c.name)
                             putString("hosts", h)
                             putBoolean("mobile", m)
                         }
@@ -224,6 +227,7 @@ private fun Dashboard(
             state.phase == Phase.FALLBACK -> R.string.fallback_help
             else -> R.string.help
         }), center = true)
+        if (state.phase == Phase.FALLBACK) RetryStatus(state.performance)
         Button(toggle, Modifier.fillMaxWidth().heightIn(min = 50.dp),
             colors = ButtonDefaults.buttonColors(containerColor = if (state.running) Panel else Mint,
                 contentColor = if (state.running) Color.White else Night)) {
@@ -232,8 +236,8 @@ private fun Dashboard(
         Block {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Note(tr(if (gemini.extended) R.string.public_backup else if (live) R.string.dns else R.string.provider))
-                    Text(state.dns.ifBlank { primary.title }, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                    Note(tr(if (state.phase == Phase.FALLBACK) R.string.dns else if (gemini.extended) R.string.public_backup else if (live) R.string.dns else R.string.provider))
+                    Text(if (state.phase == Phase.FALLBACK) "Android" else state.dns.ifBlank { primary.title }, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                 }
                 TextButton(edit) { Text(tr(R.string.edit)) }
             }
@@ -242,6 +246,7 @@ private fun Dashboard(
                 Column(Modifier.weight(1f)) { Note(tr(R.string.queries)); Text(state.queries.toString(), fontSize = 19.sp) }
                 Column(Modifier.weight(1f)) { Note(tr(R.string.switches)); Text(state.switches.toString(), fontSize = 19.sp) }
             }
+            if (live || state.phase == Phase.FALLBACK) PerformancePanel(state)
             HorizontalDivider(color = Muted.copy(.2f))
             Text(tr(R.string.smart), fontWeight = FontWeight.SemiBold)
             when {
@@ -346,6 +351,76 @@ private fun RobinDetails(status: RobinStatus) {
 }
 
 @Composable
+private fun RetryStatus(data: Performance) {
+    var now by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
+    LaunchedEffect(data.retryAt) {
+        do {
+            now = android.os.SystemClock.elapsedRealtime()
+            kotlinx.coroutines.delay(1000)
+        } while (now < data.retryAt)
+    }
+    val seconds = (data.retryAt - now + 999) / 1000
+    Text(when {
+        seconds <= 0 -> tr(R.string.checking)
+        data.confirming -> tr(R.string.confirming)
+        else -> tr(R.string.retry_in, seconds)
+    }, color = Peach, fontSize = 14.sp)
+}
+
+@Composable
+private fun PerformancePanel(state: Status) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val data = state.performance
+    val transport = tr(if (state.transport == "cellular") R.string.cellular else R.string.wifi)
+    Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(tr(R.string.stats), Modifier.weight(1f), color = Mint, fontWeight = FontWeight.Medium)
+        Note(transport)
+        Text(if (expanded) "  −" else "  +", color = Mint, fontSize = 20.sp)
+    }
+    if (!expanded) return
+    var now by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
+    LaunchedEffect(data.since) {
+        while (true) {
+            now = android.os.SystemClock.elapsedRealtime()
+            kotlinx.coroutines.delay(10_000)
+        }
+    }
+    val minutes = (now - data.since).coerceAtLeast(0) / 60_000
+    Note(tr(R.string.duration, minutes / 60, minutes % 60))
+    val completed = state.queries - data.failures
+    if (state.queries > 0) Note(tr(R.string.success_rate, 100f * completed / state.queries, data.failures))
+    if (completed > 0) Note(tr(R.string.avg_ms, data.averageMs))
+    Note(tr(R.string.cache_hits, data.hits, data.merged))
+    if (data.overloaded > 0) Text(tr(R.string.overloaded, data.overloaded), color = Peach, fontSize = 13.sp)
+    data.change?.let {
+        val why = tr(when (it.reason) {
+            "rating" -> R.string.better
+            "priority" -> R.string.priority_restored
+            "unusable_answer" -> R.string.missing_address
+            "cooldown" -> R.string.cooling
+            else -> R.string.exchange_failed
+        })
+        Note(tr(R.string.last_change, it.from, it.to, why))
+    }
+    if (data.resolvers.isNotEmpty()) {
+        HorizontalDivider(color = Muted.copy(.2f))
+        Text(tr(R.string.profile_stats), fontWeight = FontWeight.Medium)
+        data.resolvers.forEach { row ->
+            val route = tr(when (row.group) {
+                "AI" -> R.string.smart
+                "GEMINI" -> R.string.gemini_choose
+                "OTHER" -> R.string.other_queries
+                else -> R.string.public_label
+            })
+            Text(row.host, fontSize = 14.sp)
+            Note(tr(R.string.stats_row, route, row.ok, row.ok + row.failed,
+                if (row.ok > 0) tr(R.string.latency_ms, row.latency) else "—"))
+        }
+    }
+}
+
+@Composable
 private fun Block(content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(22.dp)).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
@@ -426,9 +501,10 @@ private fun AddDnsDialog(saved: List<String>, dismiss: () -> Unit, append: (Stri
 }
 
 @Composable
-private fun Editor(initial: Provider, initialHosts: String, initialMobile: Boolean, pinned: String,
-                   dismiss: () -> Unit, save: (Provider, String, Boolean) -> Unit) {
+private fun Editor(initial: Provider, initialCell: Provider, initialHosts: String, initialMobile: Boolean, pinned: String,
+                   dismiss: () -> Unit, save: (Provider, Provider, String, Boolean) -> Unit) {
     var mobile by rememberSaveable { mutableStateOf(initialMobile) }
+    var cell by rememberSaveable { mutableStateOf(initialCell) }
     var preferred by rememberSaveable { mutableStateOf(initial) }
     var hosts by rememberSaveable { mutableStateOf(initialHosts) }
     val parsed = remember(hosts) { parseHosts(hosts) }
@@ -471,10 +547,14 @@ private fun Editor(initial: Provider, initialHosts: String, initialMobile: Boole
     AlertDialog(onDismissRequest = dismiss, title = { Text(tr(R.string.settings)) }, text = {
         Column(Modifier.verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Note(tr(R.string.provider))
-            Provider.entries.forEach { item ->
-                Row(Modifier.fillMaxWidth().clickable { preferred = item }, verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(preferred == item, { preferred = item })
-                    Text(item.title)
+            listOf(false, true).forEach { isCell ->
+                Text(tr(if (isCell) R.string.cellular else R.string.wifi), fontWeight = FontWeight.Medium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Provider.entries.forEach { item ->
+                        FilterChip(selected = (if (isCell) cell else preferred) == item,
+                            onClick = { if (isCell) cell = item else preferred = item },
+                            label = { Text(item.title) })
+                    }
                 }
             }
             Text(tr(R.string.smart), fontWeight = FontWeight.Bold)
@@ -510,7 +590,7 @@ private fun Editor(initial: Provider, initialHosts: String, initialMobile: Boole
             }
             Note(tr(R.string.mobile_disclosure))
         }
-    }, confirmButton = { Button({ save(preferred, parsed.joinToString(", "), mobile && parsed.isNotEmpty()) }) {
+    }, confirmButton = { Button({ save(preferred, cell, parsed.joinToString(", "), mobile && parsed.isNotEmpty()) }) {
         Text(tr(R.string.save))
     } }, dismissButton = { TextButton(dismiss) { Text(tr(R.string.cancel)) } })
 }

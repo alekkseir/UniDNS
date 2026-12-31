@@ -10,7 +10,7 @@
     <string name="stop">Stop</string>
     <string name="help">Only DNS queries use the local VPN. Other traffic stays on your connection.</string>
     <string name="strict_help">In Android settings, set Private DNS to Automatic. UniDNS will retry.</string>
-    <string name="fallback_help">Both providers failed. The local VPN is paused. Retrying in 15 seconds.</string>
+    <string name="fallback_help">Public DNS checks failed. Android handles DNS until two checks in a row succeed.</string>
     <string name="error_help">Check VPN permissions and turn off “Block connections without VPN”.</string>
     <string name="provider">Preferred DNS</string>
     <string name="queries">Queries</string>
@@ -48,7 +48,7 @@
     <string name="route_smart">Smart DNS · %1$s</string>
     <string name="route_standard">Standard DNS · %1$s</string>
     <string name="route_backup">Public fallback · %1$s</string>
-    <string name="presets">Optional servers. Choose only providers you trust. After a connection failure, UniDNS skips that server for 30 seconds. Longer lists can increase delays.</string>
+    <string name="presets">Optional servers. Choose only providers you trust. After a failure, UniDNS pauses that server for 5 seconds to 5 minutes.</string>
     <string name="mobile_disclosure">Also use Smart DNS for five Google API hosts associated with Gemini and Assistant. Other apps can use these hosts. This cannot confirm access.</string>
     <string name="last_anr">Android recorded an earlier freeze (ANR) on %1$s.</string>
     <string name="last_crash">Android recorded an earlier crash on %1$s.</string>
@@ -66,6 +66,7 @@
     <string name="robin_count">Android API (Robin) · Lookups: %1$d</string>
     <string name="robin_wait">No device requests yet. Reopen Gemini and send a message. Website checks do not count.</string>
     <string name="no_address"> · no address</string>
+    <string name="missing_address">no usable address</string>
     <string name="target_count">Gemini site and API lookups from the device · %1$d</string>
     <string name="mobile_wait">Open Gemini and come back. No matching DNS lookup observed yet. Cached connections or other domains can skip these rules.</string>
     <string name="log_title">Diagnostic log</string>
@@ -109,4 +110,24 @@
     <string name="remove_preset">Save the list to remove this server. You can select it again from the shortcuts.</string>
     <string name="remove_pinned">This is the Gemini server. Saving without it resets Gemini to list order and turns off extended mode.</string>
     <string name="remove_last">Removing the last server leaves only public DNS.</string>
+    <string name="cellular">Mobile data</string>
+    <string name="wifi">Wi-Fi / Ethernet</string>
+    <string name="stats">DNS statistics</string>
+    <string name="retry_in">Next check in %1$d s</string>
+    <string name="confirming">First check passed. Confirming recovery…</string>
+    <string name="duration">Network session · %1$d h %2$d min</string>
+    <string name="success_rate">DNS replies · %1$.1f%%     Errors · %2$d</string>
+    <string name="avg_ms">Average response time · %1$d ms</string>
+    <string name="cache_hits">From cache · %1$d · Merged · %2$d</string>
+    <string name="overloaded">Queue full or expired · %1$d</string>
+    <string name="last_change">Last switch · %1$s → %2$s (%3$s)</string>
+    <string name="priority_restored">priority restored</string>
+    <string name="better">more reliable backup</string>
+    <string name="cooling">temporary pause</string>
+    <string name="exchange_failed">DNS request failed</string>
+    <string name="profile_stats">This network type since start or edit · replies / attempts and recent latency</string>
+    <string name="stats_row">%1$s · %2$d/%3$d · %4$s</string>
+    <string name="latency_ms">%1$d ms</string>
+    <string name="other_queries">Other domains</string>
+    <string name="public_label">Public DNS</string>
 </resources>

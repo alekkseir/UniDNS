@@ -49,7 +49,7 @@ class DiagnosticsTest {
         assertTrue(log.contains("origin=device group=GEMINI target=$ROBIN_HOST type=A"))
         assertTrue(log.contains("resolver=custom-1"))
         assertTrue(log.contains("failure=tcp853_timeout"))
-        assertTrue(log.contains("skip=cooldown remaining_ms=29000"))
+        assertTrue(log.contains("skip=cooldown remaining_ms=4000"))
         assertTrue(log.contains("fallback=public"))
         assertTrue(log.contains("resolver=Cloudflare"))
         assertTrue(log.contains("answer=NOERROR matching_records=1"))

@@ -14,12 +14,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.sync.Semaphore
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
 import kotlinx.coroutines.channels.Channel
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 val Context.prefs get() = getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -37,7 +36,8 @@ internal fun Context.logConfig(): String {
     val policy = geminiPolicy().validated(hosts, mobile)
     val order = hosts.joinToString(",") { resolverLabel(it, hosts) }.ifEmpty { "none" }
     val provider = Provider.entries.firstOrNull { it.name == prefs.getString("provider", "") } ?: Provider.CLOUDFLARE
-    return "public=${provider.title} smart=$order mobile=$mobile " +
+    val cell = prefs.getString("cellProvider", provider.name)
+    return "public=${provider.title} cellular_public=$cell smart=$order mobile=$mobile " +
         "pin=${resolverLabel(policy.host, hosts)} extended=${policy.extended}"
 }
 
@@ -46,7 +46,7 @@ data class Status(
     val phase: Phase = Phase.OFF, val transport: String = "none", val dns: String = "", val smart: String = "",
     val queries: Int = 0, val switches: Int = 0, val checking: Boolean = false,
     val mobileQueries: Int = 0, val extendedQueries: Int = 0, val extendedFallbacks: Int = 0,
-    val underlying: Network? = null,
+    val underlying: Network? = null, val performance: Performance = Performance(),
     val testing: Boolean = false, val tests: Map<String, Map<String, Boolean>> = emptyMap(),
     val robin: RobinStatus = RobinStatus(),
     val codes: Map<String, SiteCheck> = emptyMap(), val lastMobile: MobileRoute? = null, val smartFallback: Boolean = false
@@ -79,7 +79,13 @@ class DnsService : VpnService() {
     private var diagnostics: Job? = null
     private val networks = NetworkPool<Network>()
     private var retry: Job? = null
-    private val count = AtomicInteger()
+    private var retryNetwork: Network? = null
+    private var interfaceFailures = 0
+    private var attachedAt = 0L
+    private var stats = SessionStats(0)
+    private val profiles = mutableMapOf<Boolean, NetworkProfile>()
+    private var handover: Job? = null
+    private var candidate: Network? = null
     private val urgent = Channel<Unit>(Channel.CONFLATED)
 
     private val refresh = Runnable { selectNetwork() }
@@ -138,6 +144,8 @@ class DnsService : VpnService() {
         if (registered) {
             if (intent?.action == RELOAD) {
                 Diagnostics.event("VPN reload")
+                profiles.clear()
+                interfaceFailures = 0
                 reset()
                 selectNetwork()
             }
@@ -174,57 +182,116 @@ class DnsService : VpnService() {
     private fun selectNetwork() {
         if (!registered) return
         val next = networks.selected
+        if (next != null && next == retryNetwork && retry?.isActive == true) return
+        if (next != retryNetwork) interfaceFailures = 0
+        val old = network
+        val overlapping = old != null && networks.usable(old) && tunnel != null
+        if (candidate == next && next != null && overlapping) return
+        handover?.cancel()
+        candidate = null
         if (next == null) {
             if (session != null) reset()
             update(Status(if (networks.hasPrivateDns) Phase.PRIVATE else Phase.WAITING))
             return
         }
-        if (next == network && session != null) return
+        if (next == old && session != null) return
+        val cellular = networks.isCellular(next)
+        val choice = prefs.getString("provider", Provider.CLOUDFLARE.name)
+        val preferred = if (cellular) prefs.getString("cellProvider", choice) else choice
+        val u = Upstreams(next, Provider.valueOf(preferred!!), parseHosts(prefs.getString("hosts", "")!!),
+            prefs.getBoolean("mobile", false), geminiPolicy(), profiles.getOrPut(cellular) { NetworkProfile(cellular) })
+        if (!overlapping) {
+            activate(next, u, false)
+            return
+        }
+        // Keep a working tunnel while testing a newly validated network.
+        candidate = next
+        handover = scope.launch {
+            try {
+                while (isActive && networks.selected == next) {
+                    if (probe(u, false)) {
+                        if (networks.selected != next) return@launch
+                        handover = null
+                        candidate = null
+                        activate(next, u, true)
+                        return@launch
+                    }
+                    Diagnostics.event("NETWORK preflight=failed")
+                    delay(15_000)
+                }
+            } finally {
+                if (session !== u) cleanup.launch { u.close() }
+            }
+        }
+    }
+
+    private suspend fun probe(u: Upstreams, parallel: Boolean) = withContext(Dispatchers.IO) {
+        if (parallel) u.router.confirmPublic()
+        else u.router.resolve(Wire.query("example.com"), probe = true) != null
+    }
+
+    private fun activate(next: Network, u: Upstreams, checked: Boolean) {
         reset()
+        retryNetwork = next
         network = next
-        val preferred = Provider.valueOf(prefs.getString("provider", Provider.CLOUDFLARE.name)!!)
-        val u = Upstreams(next, preferred, parseHosts(prefs.getString("hosts", "")!!),
-            prefs.getBoolean("mobile", false), geminiPolicy())
         session = u
-        val transport = if (networks.isCellular(next)) "cellular" else "non_cellular"
+        stats = SessionStats(SystemClock.elapsedRealtime())
+        val transport = if (u.profile.cellular) "cellular" else "non_cellular"
         Diagnostics.event("NETWORK selected=$transport ${logConfig()}")
         update(Status(Phase.CHECKING, transport, underlying = next))
         health = scope.launch {
+            val recovery = Recovery()
+            var urgentCheck = false
+            var prechecked = checked
             while (isActive && session === u) {
-                val healthy = withContext(Dispatchers.IO) {
-                    runCatching { u.router.resolve(Wire.query("example.com"), probe = true) != null }.getOrDefault(false)
-                }
-                if (!healthy) {
+                val healthy = prechecked || probe(u, urgentCheck || status.value.phase == Phase.FALLBACK)
+                prechecked = false
+                ensureActiveSession(u)
+                val step = recovery.check(healthy, tunnel != null, urgentCheck,
+                    getSystemService(PowerManager::class.java).isInteractive)
+                Diagnostics.event("HEALTH reason=${step.reason} next_ms=${step.waitMs}")
+                urgent.tryReceive()
+                if (!step.useTunnel) {
                     closeTunnel()
                     diagnostics?.cancel()
-                    update(Status(Phase.FALLBACK, transport, underlying = next))
-                } else {
-                    if (tunnel == null) {
-                        try {
-                            attach(next, u)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (e: Exception) {
-                            Diagnostics.event("VPN attach_failure=${errorLabel(e)}")
-                            Log.w("UniDNS", "Interface setup failed", e)
-                            if (session === u) retryInterface()
-                            return@launch
-                        }
-                    }
-                    report(u)
+                    val state = stats.snapshot(status.value, u)
+                    update(state.copy(phase = Phase.FALLBACK, checking = false, testing = false, dns = "",
+                        performance = state.performance.copy(retryAt = SystemClock.elapsedRealtime() + step.waitMs,
+                            confirming = healthy)))
+                    delay(step.waitMs)
+                    urgentCheck = false
+                    continue
                 }
-                if (healthy) withTimeoutOrNull(60_000L) { urgent.receive() }
-                else delay(15_000L)
+                if (tunnel == null) {
+                    try {
+                        attach(next, u)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (e: Exception) {
+                        Diagnostics.event("VPN attach_failure=${errorLabel(e)}")
+                        Log.w("UniDNS", "Interface setup failed", e)
+                        if (session === u) retryInterface()
+                        return@launch
+                    }
+                }
+                report(u)
+                // Collapse simultaneous failures into a single recheck.
+                if (urgentCheck) delay(1000)
+                urgentCheck = withTimeoutOrNull(step.waitMs) { urgent.receive() } != null
             }
         }
     }
 
     private fun retryInterface() {
+        if (tunnel != null && SystemClock.elapsedRealtime() - attachedAt > 30_000) interfaceFailures = 0
         reset()
         if (!registered) return
+        val pause = minOf(60_000L, 1500L shl minOf(interfaceFailures++, 6))
+        Diagnostics.event("VPN interface_retry_ms=$pause")
         update(Status(Phase.WAITING))
         retry = scope.launch {
-            delay(1500)
+            delay(pause)
+            retry = null
             if (prepare(this@DnsService) == null) selectNetwork() else finishService(Phase.ERROR)
         }
     }
@@ -244,6 +311,7 @@ class DnsService : VpnService() {
             }
             ensureActiveSession(u)
             val fd = checkNotNull(pending)
+            attachedAt = SystemClock.elapsedRealtime()
             tunnel = fd
             startReader(fd, u)
             pending = null
@@ -257,11 +325,56 @@ class DnsService : VpnService() {
     }
 
     private fun startReader(fd: ParcelFileDescriptor, u: Upstreams) {
-        val capacity = Semaphore(16)
+        val buffer = QueryBuffer()
+        val cache = AddressCache()
+        val counters = stats
+        val scheduled = AtomicBoolean()
         thread(name = "UniDNS reader", isDaemon = true) {
             try {
                 val input = FileInputStream(fd.fileDescriptor)
                 val output = FileOutputStream(fd.fileDescriptor)
+                fun send(packet: Packet, data: ByteArray) {
+                    synchronized(output) {
+                        if (fd === tunnel && fd.fileDescriptor.valid()) output.write(packet.response(data.withId(packet.query)))
+                    }
+                }
+                fun refreshStats() {
+                    if (scheduled.compareAndSet(false, true)) main.postDelayed({
+                        scheduled.set(false)
+                        if (fd === tunnel) report(u)
+                    }, 250)
+                }
+                fun drain(first: QueryBuffer.Batch) = scope.launch(Dispatchers.IO) {
+                    var batch = first
+                    while (isActive && tunnel === fd) {
+                        val expired = SystemClock.elapsedRealtime() - batch.start > 4000
+                        val answer = try {
+                            if (expired) null else u.router.device(batch, cache)
+                        } catch (e: Exception) {
+                            Diagnostics.event("TUN packet_failure=${errorLabel(e)}")
+                            null
+                        }
+                        val packets = buffer.finish(batch)
+                        if (tunnel !== fd) return@launch
+                        val result = answer?.takeIf { it.data.size <= Packet.MTU - 28 }
+                        if (expired) Diagnostics.event("TUN queue_expired")
+                        if (answer != null && result == null) Diagnostics.event("TUN oversized_reply")
+                        if (answer == null && !expired) urgent.trySend(Unit)
+                        if (packets.size > 1) Diagnostics.event("TUN merged=${packets.size - 1}")
+                        val bytes = result?.data ?: Wire.failure(batch.q)
+                        for (packet in packets) {
+                            try {
+                                send(packet, bytes)
+                            } catch (e: Exception) {
+                                if (fd === tunnel) Diagnostics.event("TUN send_failure=${errorLabel(e)}")
+                            }
+                        }
+                        counters.record(batch.q, u.router.group(batch.q.question.name.toString()), result,
+                            packets.size, SystemClock.elapsedRealtime() - batch.start, expired)
+                        refreshStats()
+                        batch = buffer.take(u.profile.parallelism()) ?: break
+                    }
+                }
                 val poll = StructPollfd().apply {
                     this.fd = fd.fileDescriptor
                     events = OsConstants.POLLIN.toShort()
@@ -275,43 +388,15 @@ class DnsService : VpnService() {
                     val size = input.read(buf)
                     if (size < 0) break
                     val packet = Packet.read(buf, size) ?: continue
-                    if (!capacity.tryAcquire()) {
-                        Diagnostics.event("TUN drop=busy")
-                        continue
-                    }
-                    scope.launch(Dispatchers.IO) {
-                        try {
-                            val q = Wire.request(packet.query)
-                            val answer = u.router.resolve(packet.query)
-                            val result = answer?.takeIf { it.data.size <= Packet.MTU - 28 }
-                            if (answer != null && result == null) Diagnostics.event("TUN drop=oversized_reply")
-                            if (tunnel !== fd) return@launch
-                            if (result == null) urgent.trySend(Unit)
-                            val bytes = result?.data ?: Wire.failure(q)
-                            synchronized(output) {
-                                if (fd.fileDescriptor.valid()) output.write(packet.response(bytes))
-                            }
-                            val group = u.router.group(q.question.name.toString())
-                            withContext(Dispatchers.Main) {
-                                if (fd === tunnel) {
-                                    count.incrementAndGet()
-                                    val snapshot = status.value
-                                    if (group == Group.GEMINI) {
-                                        val last = MobileRoute(result?.source.orEmpty(), result?.smart == true)
-                                        update(snapshot.copy(lastMobile = last,
-                                            mobileQueries = snapshot.mobileQueries + 1,
-                                            robin = snapshot.robin.observe(q, result)))
-                                    } else if (group == Group.OTHER) {
-                                        update(snapshot.copy(extendedQueries = snapshot.extendedQueries + 1,
-                                            extendedFallbacks = snapshot.extendedFallbacks + if (result?.smart == true) 0 else 1))
-                                    }
-                                    report(u)
-                                }
-                            }
-                        } catch (e: Exception) {
-                            if (tunnel === fd && isActive) Diagnostics.event("TUN packet_failure=${errorLabel(e)}")
-                        } finally {
-                            capacity.release()
+                    val q = try { Wire.request(packet.query) } catch (_: Exception) { continue }
+                    when (buffer.offer(packet, q, SystemClock.elapsedRealtime())) {
+                        QueryBuffer.Offer.ACCEPTED -> buffer.take(u.profile.parallelism())?.let { drain(it) }
+                        QueryBuffer.Offer.MERGED -> Unit
+                        QueryBuffer.Offer.FULL -> {
+                            Diagnostics.event("TUN queue_full")
+                            runCatching { send(packet, Wire.failure(q)) }
+                            counters.record(q, u.router.group(q.question.name.toString()), null, 1, 0, true)
+                            refreshStats()
                         }
                     }
                 }
@@ -324,9 +409,10 @@ class DnsService : VpnService() {
     }
 
     private fun report(u: Upstreams) {
-        update(status.value.copy(phase = Phase.ACTIVE, dns = u.router.current.get(),
-            smart = u.router.special.get(), smartFallback = u.router.smartFallback,
-            switches = u.router.switches.get(), queries = count.get()))
+        if (session === u && tunnel != null) {
+            if (SystemClock.elapsedRealtime() - attachedAt > 30_000) interfaceFailures = 0
+            update(stats.snapshot(status.value, u).copy(phase = Phase.ACTIVE))
+        }
     }
 
     private fun testResolvers() {
@@ -381,7 +467,9 @@ class DnsService : VpnService() {
             runCatching { retired.close() }.onFailure { Log.w("UniDNS", "Resolver cleanup failed", it) }
         }
         network = null
-        count.set(0)
+        handover?.cancel()
+        handover = null
+        candidate = null
         urgent.tryReceive()
     }
 

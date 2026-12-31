@@ -12,6 +12,11 @@ import java.io.DataOutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.net.Socket
+import java.net.SocketTimeoutException
+import android.os.SystemClock
+import java.util.concurrent.ConcurrentHashMap
+import java.io.Closeable
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLSocket
@@ -24,18 +29,20 @@ enum class Provider(val title: String, val host: String, val ip: String, val v6:
 
 private val dnsType = "application/dns-message".toMediaType()
 
-class Upstreams(private val network: Network, preferred: Provider, hosts: List<String>, mobile: Boolean, policy: GeminiPolicy) {
+internal class Upstreams(private val network: Network, preferred: Provider, hosts: List<String>, mobile: Boolean,
+                         policy: GeminiPolicy, val profile: NetworkProfile) {
     // All outbound sockets are bound to a non-VPN network, including bootstrap DNS.
     private val base = OkHttpClient.Builder()
         .socketFactory(network.socketFactory)
         .proxy(Proxy.NO_PROXY)
         .followRedirects(false)
         .followSslRedirects(false)
-        .connectTimeout(1400, TimeUnit.MILLISECONDS)
-        .callTimeout(2600, TimeUnit.MILLISECONDS)
+        .connectTimeout(if (profile.cellular) 2400L else 1400L, TimeUnit.MILLISECONDS)
+        .callTimeout(6, TimeUnit.SECONDS)
         .build()
 
-    private val dot = DotClient(network)
+    private val dot = DotClient(network, profile.cellular)
+    @Volatile private var closed = false
     private val hostOrder = hosts.toList()
     val router = Router(
         Provider.entries.sortedBy { it != preferred }.map { provider ->
@@ -46,9 +53,12 @@ class Upstreams(private val network: Network, preferred: Provider, hosts: List<S
                 }
             }).build()
             Resolver(provider.title) { data ->
+                check(!closed)
                 val request = Request.Builder().url("https://" + provider.host + "/dns-query")
                     .header("Accept", dnsType.toString()).post(data.toRequestBody(dnsType)).build()
-                client.newCall(request).execute().use { r ->
+                val call = client.newCall(request)
+                call.timeout().timeout(profile.timeoutMs(provider.title), TimeUnit.MILLISECONDS)
+                call.execute().use { r ->
                     if (r.code != 200) throw TransportError("DoH_HTTP_${r.code}")
                     val body = requireNotNull(r.body)
                     require(body.contentType()?.subtype == "dns-message")
@@ -58,7 +68,7 @@ class Upstreams(private val network: Network, preferred: Provider, hosts: List<S
             }
         },
         hosts.map { host -> Resolver(host) { dot.exchange(host, it) } }, mobile, policy
-    )
+    ) { android.os.SystemClock.elapsedRealtime() }.also { it.profile = profile }
 
     // Only on explicit request. No cookies, credentials, response body or redirect chains.
     fun check(host: String): SiteCheck {
@@ -94,13 +104,46 @@ class Upstreams(private val network: Network, preferred: Provider, hosts: List<S
     }
 
     fun close() {
+        closed = true
+        dot.close()
         base.dispatcher.cancelAll()
         base.connectionPool.evictAll()
     }
 }
 
-internal class DotClient(private val network: Network) {
+// A socket belongs to one validated network and one authenticated hostname.
+// Borrow it exclusively and keep at most one idle connection per host.
+internal class DotClient(private val network: Network, private val cellular: Boolean = false) : Closeable {
+    private data class Connection(val raw: Socket, val tls: SSLSocket, val saved: Long)
+    private val idle = ConcurrentHashMap<String, Connection>()
+    private val sockets = ConcurrentHashMap.newKeySet<Socket>()
+    @Volatile private var closed = false
+
+    private fun discard(raw: Socket) {
+        sockets.remove(raw)
+        runCatching { raw.close() }
+    }
+
+    override fun close() {
+        closed = true
+        idle.clear()
+        sockets.forEach { discard(it) }
+    }
+
     fun exchange(host: String, data: ByteArray): ByteArray {
+        check(!closed)
+        val start = SystemClock.elapsedRealtime()
+        val end = start + if (cellular) 5500 else 4000
+        idle.remove(host)?.let { connection ->
+            if (start - connection.saved < 20_000) {
+                try {
+                    return request(host, connection.raw, connection.tls, data, end)
+                } catch (_: java.io.IOException) {
+                    // The peer may have closed an idle stream. Reconnect once.
+                }
+            } else discard(connection.raw)
+        }
+        check(!closed)
         val ips = try {
             dotCandidates(network.getAllByName(host).toList())
         } catch (e: Exception) {
@@ -109,8 +152,26 @@ internal class DotClient(private val network: Network) {
         if (ips.isEmpty()) throw TransportError("bootstrap_empty")
         val failures = mutableListOf<String>()
         for (ip in ips) {
+            check(!closed)
             try {
-                return dotAt(host, ip, data)
+                val raw = network.socketFactory.createSocket()
+                sockets.add(raw)
+                try {
+                    check(!closed)
+                    stage("tcp853") { raw.connect(InetSocketAddress(ip, 853), remaining(end, 1500)) }
+                    val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                    val tls = factory.createSocket(raw, host, 853, true) as SSLSocket
+                    tls.soTimeout = remaining(end, 2000)
+                    tls.sslParameters = tls.sslParameters.apply {
+                        endpointIdentificationAlgorithm = "HTTPS"
+                        serverNames = listOf(SNIHostName(host))
+                    }
+                    stage("tls") { tls.startHandshake() }
+                    return request(host, raw, tls, data, end)
+                } catch (e: Exception) {
+                    discard(raw)
+                    throw e
+                }
             } catch (e: java.io.IOException) {
                 val family = if (ip.address.size == 4) "v4" else "v6"
                 failures += "${family}_${errorLabel(e)}"
@@ -119,33 +180,38 @@ internal class DotClient(private val network: Network) {
         throw TransportError(failures.joinToString("+"))
     }
 
+    private fun remaining(end: Long, cap: Int): Int {
+        val left = end - SystemClock.elapsedRealtime()
+        if (left <= 0) throw SocketTimeoutException()
+        return minOf(left.toInt(), if (cellular) cap + 800 else cap)
+    }
+
     private inline fun <T> stage(name: String, block: () -> T): T = try {
         block()
     } catch (e: java.io.IOException) {
         throw TransportError(name, e)
     }
 
-    private fun dotAt(host: String, ip: InetAddress, data: ByteArray): ByteArray {
-        network.socketFactory.createSocket().use { raw ->
-            stage("tcp853") { raw.connect(InetSocketAddress(ip, 853), 1500) }
-            val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-            (factory.createSocket(raw, host, 853, true) as SSLSocket).use { tls ->
-                tls.soTimeout = 2000
-                tls.sslParameters = tls.sslParameters.apply {
-                    endpointIdentificationAlgorithm = "HTTPS"
-                    serverNames = listOf(SNIHostName(host))
+    private fun request(host: String, raw: Socket, tls: SSLSocket, data: ByteArray, end: Long): ByteArray {
+        try {
+            val reply = stage("dot_io") {
+                tls.soTimeout = remaining(end, 2000)
+                DataOutputStream(tls.outputStream).apply {
+                    writeShort(data.size)
+                    write(data)
+                    flush()
                 }
-                stage("tls") { tls.startHandshake() }
-                return stage("dot_io") {
-                    DataOutputStream(tls.outputStream).apply {
-                        writeShort(data.size)
-                        write(data)
-                        flush()
-                    }
-                    val input = DataInputStream(tls.inputStream)
-                    ByteArray(input.readUnsignedShort()).also { input.readFully(it) }
-                }
+                val input = DataInputStream(tls.inputStream)
+                ByteArray(input.readUnsignedShort()).also { input.readFully(it) }
             }
+            Wire.valid(Wire.request(data), reply)
+            val conn = Connection(raw, tls, SystemClock.elapsedRealtime())
+            if (closed || idle.putIfAbsent(host, conn) != null) discard(raw)
+            else if (closed && idle.remove(host, conn)) discard(raw)
+            return reply
+        } catch (e: Exception) {
+            discard(raw)
+            throw e
         }
     }
 }

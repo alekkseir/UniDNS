@@ -10,7 +10,7 @@
     <string name="stop">Остановить</string>
     <string name="help">Локальный VPN обрабатывает только DNS-запросы. Остальной трафик идёт через твою сеть.</string>
     <string name="strict_help">Выбери «Автоматически» в настройках частного DNS Android. UniDNS повторит попытку.</string>
-    <string name="fallback_help">Оба сервера недоступны. Локальный VPN приостановлен. Повтор через 15 секунд.</string>
+    <string name="fallback_help">Проверка публичных DNS не прошла. Пока DNS обрабатывает Android. UniDNS вернётся после двух успешных проверок подряд.</string>
     <string name="error_help">Проверь разрешение VPN и отключи «Блокировать соединения без VPN».</string>
     <string name="provider">Основной DNS</string>
     <string name="queries">Запросы</string>
@@ -48,7 +48,7 @@
     <string name="route_smart">Smart DNS · %1$s</string>
     <string name="route_standard">Обычный DNS · %1$s</string>
     <string name="route_backup">Резервный DNS · %1$s</string>
-    <string name="presets">Дополнительные серверы. Выбирай только те, которым доверяешь. При ошибке соединения UniDNS пропустит сервер на 30 секунд. Длинный список может увеличить задержку.</string>
+    <string name="presets">Дополнительные серверы. Выбирай только те, которым доверяешь. При сбое UniDNS пропустит сервер на срок от 5 секунд до 5 минут.</string>
     <string name="mobile_disclosure">Направлять через Smart DNS запросы к пяти адресам Google API, связанным с Gemini и Ассистентом. Их могут использовать и другие приложения. Доступ не гарантирован.</string>
     <string name="last_anr">Android зафиксировал зависание (ANR) %1$s.</string>
     <string name="last_crash">Android зафиксировал сбой приложения %1$s.</string>
@@ -66,6 +66,7 @@
     <string name="robin_count">API Android (Robin) · запросов %1$d</string>
     <string name="robin_wait">Запросов с устройства пока нет. Заново открой Gemini и отправь сообщение. Проверка сайтов здесь не учитывается.</string>
     <string name="no_address"> · без адреса</string>
+    <string name="missing_address">нет подходящего адреса</string>
     <string name="target_count">Запросы устройства к сайту и API Gemini · %1$d</string>
     <string name="mobile_wait">Открой Gemini и вернись сюда. Подходящих запросов пока нет. Возможен кеш или другой домен.</string>
     <string name="log_title">Журнал диагностики</string>
@@ -109,4 +110,24 @@
     <string name="remove_preset">После сохранения сервер исчезнет из очереди. Его можно снова выбрать в списке предложенных серверов.</string>
     <string name="remove_pinned">Сервер закреплён за Gemini. Если сохранить список без него, Gemini вернётся к общей очереди, а расширенный режим отключится.</string>
     <string name="remove_last">Без серверов в очереди останется только обычный DNS.</string>
+    <string name="cellular">Мобильная сеть</string>
+    <string name="wifi">Wi-Fi / Ethernet</string>
+    <string name="stats">Статистика DNS</string>
+    <string name="retry_in">Следующая проверка через %1$d с</string>
+    <string name="confirming">Первая проверка прошла. Проверяем ещё раз…</string>
+    <string name="duration">Сеанс в этой сети · %1$d ч %2$d мин</string>
+    <string name="success_rate">Ответы DNS · %1$.1f%%     Ошибки · %2$d</string>
+    <string name="avg_ms">Среднее время ответа · %1$d мс</string>
+    <string name="cache_hits">Из кеша · %1$d · Объединено · %2$d</string>
+    <string name="overloaded">Переполнение очереди или истечение срока · %1$d</string>
+    <string name="last_change">Последняя смена · %1$s → %2$s (%3$s)</string>
+    <string name="priority_restored">возврат к приоритетному</string>
+    <string name="better">стабильнее резервный сервер</string>
+    <string name="cooling">сервер на паузе</string>
+    <string name="exchange_failed">сбой DNS-запроса</string>
+    <string name="profile_stats">Для этого типа сети с запуска или изменения настроек · ответы / попытки и недавняя задержка</string>
+    <string name="stats_row">%1$s · %2$d/%3$d · %4$s</string>
+    <string name="latency_ms">%1$d мс</string>
+    <string name="other_queries">Другие домены</string>
+    <string name="public_label">Публичный DNS</string>
 </resources>

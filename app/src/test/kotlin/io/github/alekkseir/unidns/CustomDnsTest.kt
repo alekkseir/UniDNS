@@ -90,12 +90,12 @@ class CustomDnsTest {
         assertTrue(noMobile.values.all { it["Gemini"] == "gemini.google.com" })
     }
 
-    @Test fun orderedFailoverSkipsFailedServersThenRetriesFirstAfterThirtySeconds() {
+    @Test fun orderedFailoverSkipsFailedServersThenRetriesFirstAfterFirstCooldown() {
         var now = 0L
         val calls = mutableListOf<String>()
         val smart = presets.map { name -> Resolver(name) { bytes ->
             calls += name
-            if (now < 30000 && name != "free.pereval.top") throw SocketTimeoutException()
+            if (now < 5000 && name != "free.pereval.top") throw SocketTimeoutException()
             answer(bytes)
         } }
         val router = Router(emptyList(), smart, true) { now }
@@ -103,10 +103,10 @@ class CustomDnsTest {
         assertEquals("free.pereval.top", router.resolve(q)?.source)
         assertEquals(presets.take(5), calls)
         calls.clear()
-        now = 29999
+        now = 4999
         assertEquals("free.pereval.top", router.resolve(q)?.source)
         assertEquals(listOf("free.pereval.top"), calls)
-        now = 30000
+        now = 5000
         assertEquals("dns.geohide.ru", router.resolve(q)?.source)
     }
 }
