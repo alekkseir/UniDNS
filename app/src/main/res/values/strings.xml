@@ -194,4 +194,6 @@
     <string name="check_disclaimer">Website response only. Account access is not tested.</string>
     <string name="auto_detail">When enabled, UniDNS checks ChatGPT, Claude and Gemini on connection, the active DNS every %1$d min and all servers every %2$d min. This uses data.</string>
     <string name="short_log">Log</string>
+    <string name="checked_at">Checked at %1$s</string>
+    <string name="https_error">HTTPS error</string>
 </resources>

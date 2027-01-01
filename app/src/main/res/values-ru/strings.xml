@@ -194,4 +194,6 @@
     <string name="check_disclaimer">Проверяется ответ сайта. Доступ к аккаунту не проверяется.</string>
     <string name="auto_detail">При автоподборе UniDNS проверяет ChatGPT, Claude и Gemini при подключении, активный DNS каждые %1$d мин и всю очередь каждые %2$d мин. Это расходует трафик.</string>
     <string name="short_log">Журнал</string>
+    <string name="checked_at">Проверено в %1$s</string>
+    <string name="https_error">Ошибка HTTPS</string>
 </resources>

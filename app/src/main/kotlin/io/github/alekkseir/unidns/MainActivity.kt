@@ -284,6 +284,11 @@ private fun Dashboard(
             Image(painterResource(R.drawable.ic_unidns), null, Modifier.size(34.dp))
             Text(if (tab == 0) "UniDNS" else tr(titles[tab]), Modifier.weight(1f).padding(start = 9.dp),
                 fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            val language = tr(R.string.language)
+            val nextLanguage = if (lang == "ru") "en" else "ru"
+            TextButton({ change(nextLanguage) }, Modifier.semantics { contentDescription = language }) {
+                Text(nextLanguage.uppercase(), fontWeight = FontWeight.Bold)
+            }
             val themeName = tr(if (light) R.string.dark_theme else R.string.light_theme)
             IconButton(theme, Modifier.semantics { contentDescription = themeName }) {
                 Text(if (light) "☾" else "☀", fontSize = 23.sp, color = Violet)
@@ -325,12 +330,12 @@ private fun Dashboard(
                     Text(label, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr(R.string.auto_short), fontSize = 14.sp)
+                    Text(tr(R.string.auto_short), Modifier.weight(1f, fill = false), fontSize = 14.sp)
                     Switch(checked = automatic && !review.manual, onCheckedChange = {
                         if (review.manual && automatic) check() else setAuto(it)
                     }, enabled = ready, modifier = Modifier.padding(start = 8.dp))
-                    Spacer(Modifier.weight(1f))
-                    TextButton({ tab = 1 }) { Text(tr(R.string.switch_dns) + "  ›") }
+                    Spacer(Modifier.width(6.dp))
+                    TextButton({ tab = 1 }, Modifier.weight(1.3f)) { Text(tr(R.string.switch_dns) + "  ›") }
                 }
             }
             if (tab <= 1) {
@@ -350,6 +355,11 @@ private fun Dashboard(
                         }
                     }
                     if (tab == 0) {
+                        activeRow?.let { row ->
+                            Note(tr(R.string.checked_at, stamp(row.updated)) +
+                                if (live) "" else "  ·  " + row.server)
+                        }
+                        if (pin.isNotBlank()) Note(tr(R.string.site_pin, pin))
                         services.keys.forEach { name ->
                             val row = if (name == "Gemini" && pin.isNotEmpty()) review.rows.find { it.server == pin } else activeRow
                             SiteLine(name, row?.replies?.get(name)) { if (row != null) detail = name to row.server }
@@ -506,11 +516,23 @@ private fun Dashboard(
     }
     detail?.let { (site, host) ->
         val row = review.rows.find { it.server == host }
-        if (row != null) {
+        if (row?.replies?.get(site) == null) {
+            LaunchedEffect(site, host) { detail = null }
+        } else {
             val pinned = pin.isNotEmpty() && site == "Gemini"
-            val other = review.alternative(site, pin, System.currentTimeMillis(), timing(speed).second * 60_000L)
+            val lifetime = timing(speed).second * 60_000L
+            var now by remember(review, site, lifetime) { mutableLongStateOf(System.currentTimeMillis()) }
+            val other = review.alternative(site, pin, now, lifetime)
+            LaunchedEffect(other, lifetime) {
+                if (other != null) {
+                    kotlinx.coroutines.delay((other.updated + lifetime + 1 - System.currentTimeMillis()).coerceAtLeast(1))
+                    now = System.currentTimeMillis()
+                }
+            }
             SiteSheet(site, row, other, pinned, hosts.isBlank() || all, ready, live && host == selected,
-                inspect, choose) { detail = null }
+                inspect, { server ->
+                    if (review.alternative(site, pin, System.currentTimeMillis(), lifetime)?.server == server) choose(server)
+                }) { detail = null }
         }
     }
 }
@@ -547,8 +569,8 @@ private fun Symbol(index: Int, tint: Color, modifier: Modifier = Modifier) {
                 6 -> {
                     val star = Path().apply {
                         moveTo(12f,0f)
-                        quadraticBezierTo(13f,11f,24f,12f); quadraticBezierTo(13f,13f,12f,24f)
-                        quadraticBezierTo(11f,13f,0f,12f); quadraticBezierTo(11f,11f,12f,0f)
+                        quadraticTo(13f,11f,24f,12f); quadraticTo(13f,13f,12f,24f)
+                        quadraticTo(11f,13f,0f,12f); quadraticTo(11f,11f,12f,0f)
                     }
                     drawPath(star, Brush.linearGradient(listOf(Color(0xFF579DFF),Color(0xFF9C64FD),Color(0xFFFF69A1)),
                         start = Offset(1f,18f), end = Offset(21f,4f)))
@@ -575,7 +597,7 @@ private fun Website.title() = when {
     reason == "region" -> tr(R.string.reply_region)
     reason == "redirect" -> tr(R.string.redirect, code)
     reason == "dns" -> tr(R.string.dns_error)
-    reason == "https" -> tr(R.string.failed)
+    reason == "https" -> tr(R.string.https_error)
     reason == "timeout" -> tr(R.string.site_timeout)
     reason == "empty" -> tr(R.string.site_empty)
     reason == "blocked" || code == 403 -> tr(R.string.reply_denied)
@@ -597,17 +619,26 @@ private fun Website.explanation() = when {
 @Composable
 private fun SiteLine(site: String, result: Website?, open: () -> Unit) {
     val ok = result?.good == true && result.total < 2500
-    Row(Modifier.fillMaxWidth().clickable(enabled = result != null, onClick = open)
-        .heightIn(min = 50.dp).padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        ServiceLogo(site)
-        Text(site, Modifier.weight(1f), fontWeight = FontWeight.Medium)
-        if (result == null) Note(tr(R.string.unchecked)) else {
-            Symbol(if (ok) 7 else 8, if (ok) Mint else Peach, Modifier.size(18.dp))
-            Text(if (result.good) tr(R.string.latency_ms, result.total) else if (result.reason == "region")
-                tr(R.string.site_region) else result.title(), color = if (ok) Mint else Peach,
-                fontSize = 13.sp, textAlign = TextAlign.End, modifier = Modifier.widthIn(max = 112.dp))
-            Text("›", fontSize = 21.sp, color = Muted)
+    BoxWithConstraints(Modifier.fillMaxWidth().clickable(enabled = result != null, onClick = open)
+        .heightIn(min = 50.dp).padding(vertical = 5.dp), contentAlignment = Alignment.CenterStart) {
+        val compact = maxWidth < 260.dp || LocalConfiguration.current.fontScale > 1.15f
+        val color = if (ok) Mint else Peach
+        val title = when {
+            result == null -> tr(R.string.unchecked)
+            result.good -> tr(R.string.latency_ms, result.total)
+            else -> result.title()
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ServiceLogo(site)
+            Column(Modifier.weight(1f)) {
+                Text(site, fontWeight = FontWeight.Medium)
+                if (compact) Text(title, color = if (result == null) Muted else color, fontSize = 13.sp)
+            }
+            if (result != null) Symbol(if (ok) 7 else 8, color, Modifier.size(18.dp))
+            if (!compact) Text(title, color = if (result == null) Muted else color, fontSize = 13.sp,
+                textAlign = TextAlign.End, modifier = Modifier.widthIn(max = 112.dp))
+            if (result != null) Text("›", fontSize = 21.sp, color = Muted)
         }
     }
 }
