@@ -5,7 +5,7 @@ import org.xbill.DNS.Message
 data class Performance(
     val since: Long = 0, val failures: Int = 0, val hits: Int = 0, val merged: Int = 0,
     val overloaded: Int = 0, val averageMs: Long = 0, val resolvers: List<ResolverStats> = emptyList(),
-    val change: SwitchInfo? = null, val retryAt: Long = 0, val confirming: Boolean = false
+    val history: List<SwitchInfo> = emptyList(), val retryAt: Long = 0, val confirming: Boolean = false
 )
 
 // Track completions on the IO workers. The UI samples these counters at most
@@ -46,6 +46,6 @@ internal class SessionStats(private val since: Long) {
         switches = u.router.switches.get(), queries = count, mobileQueries = mobile, lastMobile = last,
         robin = robin, extendedQueries = extended, extendedFallbacks = fallbacks,
         performance = Performance(since, failures, hits, merged, overloaded, duration / maxOf(1, count - failures),
-            u.profile.summary(), u.router.lastSwitch)
+            u.profile.summary(), u.router.history)
     )
 }

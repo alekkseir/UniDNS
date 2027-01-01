@@ -64,6 +64,7 @@ class DnsService : VpnService() {
     companion object {
         const val CHOOSE = "io.github.alekkseir.unidns.CHOOSE"
         const val TEST = "io.github.alekkseir.unidns.TEST"
+        const val AUTO = "io.github.alekkseir.unidns.AUTO"
         const val CHECK = "io.github.alekkseir.unidns.CHECK"
         const val RELOAD = "io.github.alekkseir.unidns.RELOAD"
         const val LANGUAGE = "io.github.alekkseir.unidns.LANGUAGE"
@@ -156,13 +157,17 @@ class DnsService : VpnService() {
                 reset()
                 selectNetwork()
             }
+            if (intent?.action == AUTO) {
+                schedule?.cancel()
+                if (prefs.getBoolean("autoQuality", true)) checkServices(true)
+            }
             if (intent?.action == CHECK) checkServices(true)
             if (intent?.action == CHOOSE) chooseServer(intent.getStringExtra("server").orEmpty())
             if (intent?.action == TEST) testResolvers()
             if (intent?.action == LANGUAGE) notifications.notify(1, notification())
             return START_STICKY
         }
-        if (intent?.action in listOf(LANGUAGE, CHECK, TEST, RELOAD, CHOOSE)) {
+        if (intent?.action in listOf(LANGUAGE, CHECK, TEST, RELOAD, CHOOSE, AUTO)) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -495,7 +500,8 @@ class DnsService : VpnService() {
         update(status.value.copy(checking = true))
         diagnostics = scope.launch {
             try {
-                val next = compareSites(router.reviewHosts, router.policy.host, previous, full, start, u::measure)
+                val measured = compareSites(router.reviewHosts, router.policy.host, previous, full, start, u::measure)
+                val next = measured.copy(clock = previous.clock.after(start, full, prefs.getInt("reviewSpeed", 1)))
                 ensureActive()
                 ensureActiveSession(u)
                 if (tunnel == null) return@launch
@@ -507,7 +513,7 @@ class DnsService : VpnService() {
                 throw cancelled
             } catch (e: Exception) {
                 Diagnostics.event("QUALITY failure=${errorLabel(e)}")
-                update(status.value.copy(review = previous.copy(clock = previous.clock.after(start, true))))
+                update(status.value.copy(review = previous.copy(clock = previous.clock.after(start, true, prefs.getInt("reviewSpeed", 1)))))
             } finally {
                 if (isActive && session === u && tunnel != null) {
                     update(status.value.copy(checking = false))

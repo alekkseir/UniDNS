@@ -168,7 +168,7 @@ class Router(
 
     private val cooldowns = Cooldowns()
     internal var profile = NetworkProfile()
-    @Volatile var lastSwitch: SwitchInfo? = null
+    @Volatile var history: List<SwitchInfo> = emptyList()
         private set
     val current = AtomicReference("")
     val special = AtomicReference("")
@@ -209,11 +209,11 @@ class Router(
         true
     }
 
-    private fun publish(active: AtomicReference<String>, name: String, reason: String, trace: LookupTrace?) {
+    @Synchronized private fun publish(active: AtomicReference<String>, name: String, reason: String, trace: LookupTrace?) {
         val before = active.getAndSet(name)
         if (before.isNotEmpty() && before != name) {
             switches.incrementAndGet()
-            lastSwitch = SwitchInfo(before, name, reason)
+            history = listOf(SwitchInfo(before, name, reason)) + history.take(19)
             val change = "switch_from=${resolverLabel(before, hosts)} reason=$reason"
             if (trace != null) trace.log(name, change)
             else Diagnostics.event("DNS resolver=${resolverLabel(name, hosts)} $change")

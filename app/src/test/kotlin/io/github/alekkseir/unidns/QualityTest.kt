@@ -78,4 +78,18 @@ class QualityTest {
         assertEquals("a.example", router.resolve(Wire.query("chatgpt.com"))?.source)
         assertFalse(router.choice().manual)
     }
+
+    @Test fun onlyRecommendRecentImprovementsForTheAffectedSite() {
+        fun sample(name: String, ms: Long, at: Long = 900, code: Int = 200) = ServerRow(name,
+            mapOf("Claude" to Website(code, webMs = ms), "Gemini" to Website(code, webMs = ms)), at)
+        val state = ReviewState(listOf(sample("current", 3000), sample("expired", 1, 200),
+            sample("failed", 5, code = 403), sample("slower", 3500), sample("slow", 400), sample("fast", 125)), "current")
+        assertEquals("fast", state.alternative("Claude", "current", 1000, 100)?.server)
+        assertNull(state.alternative("Gemini", "current", 1000, 100))
+        assertNull(state.alternative("Claude", "", 1001, 100))
+        assertNull(state.copy(rows = state.rows.take(4)).alternative("Claude", "", 1000, 100))
+        assertEquals(ReviewClock(60000, 180000), ReviewClock().after(0, true, 0))
+        assertEquals(ReviewClock(300000, 900000), ReviewClock().after(0, true, 2))
+        assertEquals(ReviewClock(120000, 300000), ReviewClock().after(0, true, -1))
+    }
 }

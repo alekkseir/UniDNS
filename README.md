@@ -1,17 +1,24 @@
 # UniDNS
 
-**Automatic DNS failover for Android 9 and later** · 0.1.8-alpha · English / Russian
+**Automatic DNS failover for Android 9 and later** · 0.2.0-alpha · English / Russian
 
 UniDNS keeps a backup DNS resolver ready on Wi-Fi and mobile data. If a resolver stops answering, the app tries another provider. If both public resolvers fail, it closes the local VPN interface so Android can use the network’s own DNS while UniDNS checks for recovery.
 
 The app uses Android’s VPN permission to receive DNS queries on the phone. It installs one route to a virtual DNS address. Downloads, video, games and other application traffic keep using the underlying internet connection. UniDNS does not change the system **Private DNS** field or require root, a subscription or a server of your own.
 
+## Find your way around
+
+- **Home** shows connection status, DNS, scope and the last responses from ChatGPT, Claude and Gemini. Tap a result for the reason, DNS and HTTPS timings, and a retry. If a recent comparison found a better response for that site, you can switch the shared server. A Gemini pin is respected.
+- **Servers** lets you compare the queue, expand a server for individual results, select a provider or edit the list.
+- **Diagnostics** includes DNS statistics, up to 20 recent DNS switches in the session and optional log export.
+- **Settings** includes language, appearance, routing and check intervals. Choose active / full checks every 1 / 3, 2 / 5 (default) or 5 / 15 minutes while disconnected.
+
 ## Get started
 
 1. Open [Android builds](https://github.com/alekkseir/UniDNS/actions/workflows/android.yml), choose a successful run on `main` and download **UniDNS-debug** under **Artifacts** while signed into GitHub. Extract the ZIP and open `app-debug.apk` on your phone. This is a test build. Different debug signing keys can require uninstalling an earlier build first, which clears preferences.
 2. In Android network settings, set **Private DNS** to **Automatic**. On Samsung, look under **Connections → More connection settings → Private DNS**. Leave **Block connections without VPN** off. Android allows one VPN per profile, so starting UniDNS can disconnect another VPN.
-3. Open UniDNS. Tap **EN** or **RU** to switch languages immediately. The sun or moon beside the language selector changes the theme. Both choices are saved.
-4. Optionally tap **Edit** to choose separate public resolvers for **Wi-Fi / Ethernet** and **Mobile data** and add trusted Smart DNS hosts. Save your changes.
+3. Open UniDNS. In **Settings**, tap **EN** or **RU** to switch languages immediately. The sun or moon in the header changes the theme. Both choices are saved.
+4. Optionally open **Servers → Edit** to choose separate public resolvers for **Wi-Fi / Ethernet** and **Mobile data** and add trusted Smart DNS hosts. Save your changes.
 5. Tap **Connect**, review the DNS disclosure and approve Android’s VPN request. Allow notifications to access **Stop** from the notification. A VPN key icon is expected.
 6. Look for **DNS is active** and open a site. The query counter tracks DNS requests handled by UniDNS. Cached names and apps using their own encrypted DNS may bypass the counter.
 7. Tap **Stop** to return to Android networking. You can also use **Edit** while connected. Saving resets the local DNS session and runs a new health check.
@@ -47,7 +54,7 @@ Public endpoints are [Cloudflare](https://cloudflare-dns.com/dns-query) and [Goo
 
 ## Smart DNS for all domains
 
-With the VPN stopped and trusted hosts saved, enable **Use the queue for other sites too** on the dashboard for the Windows-style shared queue. Any saved host can then receive domain names from any app. A Gemini pin still applies to Gemini alone. Editing the queue resets this opt-in. The older extended Gemini mode takes precedence and disables this option. Public DNS health checks, fallback and Android VPN limitations still apply.
+With the VPN stopped and trusted hosts saved, enable **Use the queue for other sites too** in Settings for the Windows-style shared queue. Any saved host can then receive domain names from any app. A Gemini pin still applies to Gemini alone. Editing the queue resets this opt-in. The older extended Gemini mode takes precedence and disables this option. Public DNS health checks, fallback and Android VPN limitations still apply.
 
 ## Optional Smart DNS for AI services
 
@@ -118,9 +125,9 @@ The extended counter includes requests from unrelated apps. UniDNS never attribu
 
 ### Website checks
 
-**Choose DNS by website response** is on by default. Change it while disconnected to avoid background website requests. Health checks still run. With an empty Smart DNS list the comparison uses both public providers for ordinary DNS. With Smart DNS configured it selects the AI resolver and respects the ordinary DNS mode and any explicit Gemini or extended-mode pin.
+**Choose DNS by website response** is on by default. Turn it off on Home to stop future scheduled website requests. Health checks still run. With an empty Smart DNS list the comparison uses both public providers for ordinary DNS. With Smart DNS configured it selects the AI resolver and respects the ordinary DNS mode and any explicit Gemini or extended-mode pin.
 
-- The VPN service checks the queue on connection and every five minutes. Between comparisons it refreshes the active server after two minutes, including the pinned Gemini path if configured. The timer shows the next check and full comparison. Each row has its own local completion time. Tap a site to see DNS and HTTPS times. Android may defer checks during sleep or network changes. Checks use mobile data and run for up to two providers at once.
+- By default, the VPN service checks the queue on connection and every five minutes. Between comparisons it refreshes the active server after two minutes, including the pinned Gemini path if configured. The timer shows the next check and full comparison. Each row has its own local completion time. Tap a site to see DNS and HTTPS times. Android may defer checks during sleep or network changes. Checks use mobile data and run for up to two providers at once.
 - **Check** while disconnected previews results without changing DNS. While connected it can switch the server. **Use DNS** selects a responding server until a manual check, session change or failover. Existing connections and Android caches may keep an old route.
 - Checks query the named resolver directly. They do not consume live cooldowns or device counters. They use HTTPS GET without credentials, redirects or scripts and examine up to 128 KiB of HTML for common English and Russian restrictions. Only HTTP 200 pages with text and no detected error count. A login redirect or an empty response gets no credit. Checks never establish signed-in access. Timings include DNS and HTTPS. HTML and redirect destinations are not logged.
 - Rank by candidate page count, then responses under 2.5 seconds, then total time of candidate pages. A timing-only change requires at least 500 ms and 20% improvement. If all fail the current choice stays. Zero candidate pages trigger immediate comparison. Two consecutive partial failures or slowdowns trigger an early comparison. A pinned Gemini result is shown only on its own server and excluded from shared ranking.
@@ -129,7 +136,7 @@ The extended counter includes requests from unrelated apps. UniDNS never attribu
 
 Recording is off by default. To investigate a connection problem, start with the same network and provider that showed the problem.
 
-1. Scroll to **Diagnostic log**. Leave **Include other domain names** off for a redacted report. Enable it for one capture only if you need to identify an unknown DNS name. This may expose unrelated browsing and background app activity.
+1. Open **Diagnostics → Diagnostic log**. Leave **Include other domain names** off for a redacted report. Enable it for one capture only if you need to identify an unknown DNS name. This may expose unrelated browsing and background app activity.
 2. Tap **Start recording**. You can start before connecting to include the VPN startup, network selection and first DNS check. A new recording replaces the previous local log.
 3. Reproduce the problem once. Return to UniDNS and tap **Mark a problem**. The marker records the time you tapped it. If a separate app displays an error such as Gemini 1060, note the code separately. Optionally run **Check** to compare the three websites.
 4. Tap **Stop recording** and **Save as TXT**. Choose a destination with the Android document picker. Review the file before sharing it. **Delete local log** clears the copy inside UniDNS. Exported copies remain in the destination you chose.

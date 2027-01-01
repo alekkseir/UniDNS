@@ -1,6 +1,12 @@
 package io.github.alekkseir.unidns
 
 import android.Manifest
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.scale
 import android.app.Activity
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
@@ -59,9 +65,9 @@ private fun tr(id: Int, vararg args: Any): String {
 }
 
 private val Dark = darkColorScheme(
-    primary = Color(0xFF63E7C3), onPrimary = Color(0xFF0C111D), secondary = Color(0xFFB6AEFF),
-    background = Color(0xFF0C111D), surface = Color(0xFF171F30), onSurface = Color.White,
-    onSurfaceVariant = Color(0xFFA8B5C9), error = Color(0xFFFFB693), surfaceContainerHigh = Color(0xFF171F30)
+    primary = Color(0xFF63E7C3), onPrimary = Color(0xFF08111F), secondary = Color(0xFFB9ADFF),
+    background = Color(0xFF08111F), surface = Color(0xFF141F31), onSurface = Color.White,
+    onSurfaceVariant = Color(0xFFA8B5C9), error = Color(0xFFFFCA70), surfaceContainerHigh = Color(0xFF141F31)
 )
 private val Light = lightColorScheme(
     primary = Color(0xFF006B59), onPrimary = Color.White, secondary = Color(0xFF5944AE),
@@ -107,6 +113,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             var lang by remember { mutableStateOf(prefs.getString("lang", "en")!!) }
             var light by remember { mutableStateOf(prefs.getBoolean("light", false)) }
+            var speed by remember { mutableIntStateOf(prefs.getInt("reviewSpeed", 1)) }
             var automatic by remember { mutableStateOf(prefs.getBoolean("autoQuality", true)) }
             LaunchedEffect(light) {
                 androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -145,7 +152,7 @@ class MainActivity : ComponentActivity() {
             ) {
                 MaterialTheme(colorScheme = if (light) Light else Dark) {
                     Surface(Modifier.fillMaxSize(), color = Night) {
-                        Dashboard(state, lang, if (state.transport == "cellular") cellular else primary, hosts, mobile, denied, gemini, { routing = true }, change = {
+                        Dashboard(state, lang, primary, cellular, hosts, mobile, denied, gemini, { routing = true }, change = {
                             lang = it
                             prefs.edit { putString("lang", it) }
                             if (state.running) startService(service(DnsService.LANGUAGE))
@@ -160,9 +167,13 @@ class MainActivity : ComponentActivity() {
                             light = light, theme = {
                                 light = !light
                                 prefs.edit { putBoolean("light", light) }
+                            }, speed = speed, setSpeed = {
+                                speed = it
+                                prefs.edit { putInt("reviewSpeed", it) }
                             }, automatic = automatic, setAuto = {
                                 automatic = it
                                 prefs.edit { putBoolean("autoQuality", it) }
+                                if (state.running) startService(service(DnsService.AUTO))
                             }, choose = { startService(service(DnsService.CHOOSE).putExtra("server", it)) },
                             preview = {
                                 val cm = getSystemService(android.net.ConnectivityManager::class.java)
@@ -185,7 +196,7 @@ class MainActivity : ComponentActivity() {
                         title = { Text(tr(R.string.consent)) },
                         text = {
                             Text((if (all) tr(R.string.all_notice) else if (gemini.extended) tr(R.string.wide_notice, gemini.host) else tr(R.string.notice)) +
-                                if (automatic) "\n\n" + tr(R.string.auto_detail) else "", Modifier.verticalScroll(rememberScrollState()))
+                                if (automatic) "\n\n" + tr(R.string.auto_detail, timing(speed).first, timing(speed).second) else "", Modifier.verticalScroll(rememberScrollState()))
                         },
                         dismissButton = { TextButton({ consent = false }) { Text(tr(R.string.cancel)) } },
                         confirmButton = { Button({
@@ -225,226 +236,421 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun Dashboard(
-    state: Status, lang: String, primary: Provider, hosts: String, mobile: Boolean, denied: Boolean,
+    state: Status, lang: String, primary: Provider, cellular: Provider, hosts: String, mobile: Boolean, denied: Boolean,
     gemini: GeminiPolicy, chooseGemini: () -> Unit, light: Boolean, theme: () -> Unit,
-    all: Boolean, setAll: (Boolean) -> Unit, automatic: Boolean, setAuto: (Boolean) -> Unit, choose: (String) -> Unit, preview: suspend () -> ReviewState,
+    speed: Int, setSpeed: (Int) -> Unit, all: Boolean, setAll: (Boolean) -> Unit, automatic: Boolean, setAuto: (Boolean) -> Unit, choose: (String) -> Unit, preview: suspend () -> ReviewState,
     change: (String) -> Unit, toggle: () -> Unit, edit: () -> Unit, check: () -> Unit, test: () -> Unit
 ) {
     val live = state.phase == Phase.ACTIVE
-    val color = when (state.phase) {
+    val accent by animateColorAsState(when (state.phase) {
         Phase.ACTIVE -> Mint
         Phase.ERROR, Phase.FALLBACK, Phase.PRIVATE -> Peach
         else -> Violet
-    }
-    Column(
-        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Image(painterResource(R.drawable.ic_unidns), null, Modifier.size(36.dp))
-            Text("UniDNS", Modifier.weight(1f).padding(start = 9.dp), fontSize = 23.sp, fontWeight = FontWeight.Bold)
-            val themeName = tr(if (light) R.string.dark_theme else R.string.light_theme)
-            IconButton(theme, Modifier.semantics { contentDescription = themeName }) {
-                Text(if (light) "☾" else "☀", fontSize = 23.sp, color = Violet)
-            }
-            val label = tr(R.string.language)
-            Row(Modifier.background(Panel, CircleShape).padding(3.dp)) {
-                listOf("en", "ru").forEach { code ->
-                    val chosen = code == lang
-                    Box(Modifier.size(48.dp, 42.dp).clip(CircleShape)
-                        .background(if (chosen) Violet else Color.Transparent)
-                        .semantics { selected = chosen }.clickable(onClickLabel = label) { change(code) },
-                        contentAlignment = Alignment.Center) {
-                        Text(code.uppercase(), fontWeight = FontWeight.Bold, color = if (chosen) Night else Muted)
-                    }
-                }
-            }
-        }
-        Box(Modifier.size(154.dp).background(Brush.radialGradient(listOf(color.copy(.20f), Night)), CircleShape),
-            contentAlignment = Alignment.Center) {
-            val label = tr(if (state.running) R.string.stop else R.string.connect)
-            Canvas(Modifier.size(114.dp).clip(CircleShape).clickable(role = Role.Button, onClick = toggle)
-                .semantics { contentDescription = label }) {
-                val r = size.width / 2
-                drawCircle(color.copy(.10f))
-                drawCircle(color, r - 2.dp.toPx(), style = Stroke(1.5.dp.toPx()))
-                drawArc(color, -53f, 286f, false, Offset(.59f*r, .61f*r),
-                    androidx.compose.ui.geometry.Size(.82f*r, .82f*r), style = Stroke(4.dp.toPx(), cap = StrokeCap.Round))
-                drawLine(color, Offset(r,.51f*r), Offset(r, .98f*r), 4.dp.toPx(), StrokeCap.Round)
-            }
-        }
-        Text(tr(state.phase.title()), color = color, fontSize = 23.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-        Note(tr(when {
-            denied -> R.string.denied
-            state.phase == Phase.PRIVATE -> R.string.strict_help
-            state.phase == Phase.ERROR -> R.string.error_help
-            state.phase == Phase.FALLBACK -> R.string.fallback_help
-            else -> R.string.help
-        }), center = true)
-        if (state.phase == Phase.FALLBACK) RetryStatus(state.performance)
-        Button(toggle, Modifier.fillMaxWidth().heightIn(min = 50.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = if (state.running) Panel else Mint,
-                contentColor = if (state.running) MaterialTheme.colorScheme.onSurface else Night)) {
-            Text(tr(if (state.running) R.string.stop else R.string.connect), fontSize = 16.sp)
-        }
-        Block {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Note(tr(if (state.phase == Phase.FALLBACK) R.string.dns else if (gemini.extended) R.string.public_backup else if (live) R.string.dns else R.string.provider))
-                    Text(if (state.phase == Phase.FALLBACK) "Android" else state.dns.ifBlank { primary.title }, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                }
-                TextButton(edit) { Text(tr(R.string.edit)) }
-            }
-            HorizontalDivider(color = Muted.copy(.2f))
-            Row {
-                Column(Modifier.weight(1f)) { Note(tr(R.string.queries)); Text(state.queries.toString(), fontSize = 19.sp) }
-                Column(Modifier.weight(1f)) { Note(tr(R.string.switches)); Text(state.switches.toString(), fontSize = 19.sp) }
-            }
-            if (live || state.phase == Phase.FALLBACK) PerformancePanel(state)
-            HorizontalDivider(color = Muted.copy(.2f))
-            Text(tr(if (all) R.string.all_title else R.string.smart), fontWeight = FontWeight.SemiBold)
-            when {
-                hosts.isEmpty() -> {
-                    Text(tr(R.string.no_smart), color = Peach)
-                    Note(tr(R.string.setup_hint))
-                    OutlinedButton(edit) { Text(tr(R.string.add_smart)) }
-                }
-                else -> {
-                    Note(hosts)
-                    if (!gemini.extended) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(tr(R.string.all_label), Modifier.weight(1f), fontSize = 14.sp)
-                            Switch(checked = all, onCheckedChange = setAll, enabled = !state.running)
-                        }
-                        Note(tr(R.string.all_hint))
-                    }
-                    if (live) {
-                        Note(tr(R.string.test_hint))
-                        OutlinedButton(test, enabled = !state.checking && !state.testing) {
-                            Text(tr(if (state.testing) R.string.checking else R.string.test_resolvers))
-                        }
-                        state.tests.forEach { (host, targets) ->
-                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(host, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                val hits = targets.filterValues { it }.keys
-                                val misses = targets.keys - hits
-                                if (hits.isNotEmpty()) Note(tr(R.string.test_hits, hits.joinToString()))
-                                if (misses.isNotEmpty()) Text(tr(R.string.test_misses, misses.joinToString()),
-                                    fontSize = 13.sp, color = Peach)
-                            }
-                        }
-                    }
-                    if (live && state.smartFallback) Text(tr(R.string.smart_failed), color = Peach)
-                }
-            }
-            Text(tr(R.string.mobile), fontWeight = FontWeight.SemiBold)
-            if (mobile && hosts.isNotEmpty()) {
-                Note(tr(R.string.gemini_pref, gemini.host.ifEmpty { tr(R.string.shared_order) }))
-                if (gemini.extended) {
-                    Text(tr(R.string.wide_active, gemini.host), color = Peach, fontSize = 14.sp)
-                    if (live) Note(tr(R.string.wide_count, state.extendedQueries, state.extendedFallbacks))
-                }
-                OutlinedButton(chooseGemini) { Text(tr(R.string.gemini_choose)) }
-                if (live) {
-                    Note(tr(R.string.target_count, state.mobileQueries))
-                    RobinDetails(state.robin)
-                }
-            }
-            val last = state.lastMobile
-            when {
-                !mobile || hosts.isEmpty() -> Note(tr(R.string.mobile_off))
-                !live -> Note(tr(R.string.smart_ready))
-                last == null -> Note(tr(R.string.mobile_wait))
-                last.source.isEmpty() -> Text(tr(R.string.dns_error), color = Peach)
-                else -> Text(tr(R.string.last_dns, route(last.source, last.smart, true)),
-                    color = if (last.smart) Violet else Peach, fontSize = 14.sp)
-            }
-        }
-        key(hosts, primary, mobile, gemini) {
-            WebsitePanel(state, automatic, setAuto, check, choose, gemini.host, preview)
-        }
-        LogPanel(state)
-        PreviousExit()
-        Note("UniDNS  ·  " + BuildConfig.VERSION_NAME, true)
-    }
-}
-
-@Composable
-private fun WebsitePanel(state: Status, automatic: Boolean, setAuto: (Boolean) -> Unit, check: () -> Unit,
-                         choose: (String) -> Unit, pin: String, preview: suspend () -> ReviewState) {
-    val live = state.phase == Phase.ACTIVE
+    }, label = "connection")
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val titles = listOf(R.string.home_tab, R.string.servers_tab, R.string.logs_tab, R.string.settings_tab)
     val scope = rememberCoroutineScope()
-    var sample by remember(state.running, pin) { mutableStateOf(ReviewState()) }
+    var sample by remember(state.running, hosts, primary, mobile, gemini) { mutableStateOf(ReviewState()) }
     var previewing by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     val review = if (state.running) state.review else sample
     val pending = state.checking || previewing
-    Block {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(tr(R.string.services), Modifier.weight(1f), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-            TextButton({
-                if (live) check() else scope.launch {
-                    previewing = true
-                    failed = false
-                    try { sample = preview() }
-                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                    catch (_: Exception) { failed = true; sample = ReviewState() }
-                    finally { previewing = false }
-                }
-            }, enabled = (live || !state.running) && !pending && !state.testing) {
-                Text(tr(if (pending) R.string.scanning else R.string.check))
+    val ready = !pending && !state.testing && (!state.running || live)
+    val canChoose = live && ready
+    val inspect: () -> Unit = {
+        if (live) check() else if (ready) scope.launch {
+            previewing = true
+            failed = false
+            try { sample = preview() }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { failed = true; sample = ReviewState() }
+            finally { previewing = false }
+        }
+    }
+    val selected = review.selected.ifEmpty { state.smart.ifEmpty { parseHosts(hosts).firstOrNull() ?: state.dns.ifEmpty { primary.title } } }
+    val activeRow = review.rows.find { it.server == selected }
+    val pin = gemini.host
+    var detail by remember(state.running, hosts, pin) { mutableStateOf<Pair<String,String>?>(null) }
+    val history = state.performance.history
+    var banner by remember { mutableStateOf<SwitchInfo?>(null) }
+    LaunchedEffect(history.firstOrNull()) {
+        banner = history.firstOrNull()?.takeIf { System.currentTimeMillis() - it.at in 0..8000L }
+        if (banner != null) { kotlinx.coroutines.delay(7500); banner = null }
+    }
+    BackHandler(enabled = tab != 0 && detail == null) { tab = 0 }
+    val scrolls = List(4) { rememberScrollState() }
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.ic_unidns), null, Modifier.size(34.dp))
+            Text(if (tab == 0) "UniDNS" else tr(titles[tab]), Modifier.weight(1f).padding(start = 9.dp),
+                fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            val themeName = tr(if (light) R.string.dark_theme else R.string.light_theme)
+            IconButton(theme, Modifier.semantics { contentDescription = themeName }) {
+                Text(if (light) "☾" else "☀", fontSize = 23.sp, color = Violet)
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(tr(R.string.auto_sites), Modifier.weight(1f), fontWeight = FontWeight.Medium)
-            Switch(checked = automatic, onCheckedChange = setAuto, enabled = !state.running)
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scrolls[tab]).padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (tab == 0) {
+                val label = tr(if (state.running) R.string.stop else R.string.connect)
+                val ink = Night
+                Canvas(Modifier.size(118.dp).clip(CircleShape).clickable(role = Role.Button, onClick = toggle)
+                    .semantics { contentDescription = label }) {
+                    val r = size.width / 2
+                    drawCircle(Brush.radialGradient(listOf(accent.copy(.25f), Color.Transparent)))
+                    for (n in listOf(.79f, .98f)) drawCircle(accent.copy(.22f), r*n, style = Stroke(1.dp.toPx()))
+                    drawCircle(accent, .60f*r)
+                    drawArc(ink, -53f, 286f, false, Offset(.73f*r, .73f*r),
+                        androidx.compose.ui.geometry.Size(.54f*r, .54f*r), style = Stroke(3.3.dp.toPx(), cap = StrokeCap.Round))
+                    drawLine(ink, Offset(r,.66f*r), Offset(r, .98f*r), 3.3.dp.toPx(), StrokeCap.Round)
+                }
+                Text(tr(state.phase.title()), fontSize = 26.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                if (live) {
+                    Text("$selected  ›", Modifier.clickable { tab = 1 }.padding(horizontal = 10.dp, vertical = 4.dp),
+                        fontSize = 17.sp, color = Mint, textAlign = TextAlign.Center)
+                    Note(tr(if (state.transport == "cellular") R.string.cellular else R.string.wifi) + "  ·  " +
+                        tr(when { hosts.isBlank() -> R.string.public_mode; all || gemini.extended -> R.string.all_mode; else -> R.string.ai_mode }))
+                } else Note(tr(when {
+                    denied -> R.string.denied
+                    state.phase == Phase.PRIVATE -> R.string.strict_help
+                    state.phase == Phase.ERROR -> R.string.error_help
+                    state.phase == Phase.FALLBACK -> R.string.fallback_help
+                    else -> R.string.help
+                }), true)
+                if (state.phase == Phase.FALLBACK) RetryStatus(state.performance)
+                Button(toggle, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(15.dp),
+                    border = if (live) BorderStroke(1.dp, Mint) else null,
+                    colors = ButtonDefaults.buttonColors(containerColor = if (live) Mint.copy(.12f) else accent,
+                        contentColor = if (live) MaterialTheme.colorScheme.onSurface else Night)) {
+                    Text(label, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr(R.string.auto_short), fontSize = 14.sp)
+                    Switch(checked = automatic && !review.manual, onCheckedChange = {
+                        if (review.manual && automatic) check() else setAuto(it)
+                    }, enabled = ready, modifier = Modifier.padding(start = 8.dp))
+                    Spacer(Modifier.weight(1f))
+                    TextButton({ tab = 1 }) { Text(tr(R.string.switch_dns) + "  ›") }
+                }
+            }
+            if (tab <= 1) {
+                banner?.let { change ->
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Mint.copy(.10f))
+                        .clickable { tab = 2 }.padding(12.dp)) {
+                        Text(tr(if (change.reason == "manual") R.string.man_changed else R.string.auto_changed), color = Mint)
+                        Note(change.from + "  →  " + change.to)
+                    }
+                }
+                Block {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr(if (tab == 0) R.string.services else R.string.compare_dns), Modifier.weight(1f),
+                            fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        TextButton(inspect, enabled = ready) {
+                            Text(tr(if (pending) R.string.scanning else if (tab == 1) R.string.check_all else R.string.check))
+                        }
+                    }
+                    if (tab == 0) {
+                        services.keys.forEach { name ->
+                            val row = if (name == "Gemini" && pin.isNotEmpty()) review.rows.find { it.server == pin } else activeRow
+                            SiteLine(name, row?.replies?.get(name)) { if (row != null) detail = name to row.server }
+                        }
+                    } else {
+                        if (pin.isNotBlank()) Note(tr(R.string.site_pin, pin))
+                        val list = parseHosts(hosts).ifEmpty { Provider.entries.map { it.title } }
+                        list.forEach { host ->
+                            key(host) {
+                                val row = review.rows.find { it.server == host }
+                                val picked = live && host == selected
+                                var expanded by rememberSaveable(picked) { mutableStateOf(picked) }
+                                val total = row?.replies?.size ?: 0
+                                val good = row?.replies?.values?.count { it.good } ?: 0
+                                Column(Modifier.fillMaxWidth().animateContentSize().clip(RoundedCornerShape(14.dp))
+                                    .background(if (picked) Mint.copy(.09f) else Night)) {
+                                    Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text((if (picked) "● " else "") + host, fontWeight = FontWeight.SemiBold,
+                                                color = if (picked) Mint else MaterialTheme.colorScheme.onSurface)
+                                            if (row != null) Note(stamp(row.updated))
+                                        }
+                                        if (total > 0) Text("$good/$total", color = if (total == good) Mint else Peach)
+                                        Text(if (expanded) "   −" else "   +", color = Violet)
+                                    }
+                                    if (expanded) Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+                                        if (row == null) Note(tr(R.string.unchecked))
+                                        row?.replies?.forEach { (name, site) ->
+                                            SiteLine(name, site) { detail = name to host }
+                                        }
+                                        if (live && !picked && row?.replies?.values?.any { it.code > 0 } == true)
+                                            OutlinedButton({ choose(host) }, Modifier.fillMaxWidth(), enabled = canChoose) { Text(tr(R.string.use_server)) }
+                                    }
+                                }
+                            }
+                        }
+                        if (review.rows.isNotEmpty() && review.rows.none { row -> row.eligible(pin).any { it.good } })
+                            Text(tr(R.string.no_pages), color = Peach)
+                    }
+                    HorizontalDivider(color = Muted.copy(.2f))
+                    when {
+                        failed && !state.running -> Text(tr(R.string.failed), color = Peach)
+                        !state.running && sample.rows.isNotEmpty() -> Note(tr(R.string.preview_sites))
+                        live && review.manual -> Note(tr(R.string.manual_sites, review.selected))
+                        live && automatic && !pending -> ReviewCountdown(review.clock)
+                    }
+                    Note(tr(R.string.check_disclaimer))
+                }
+            }
+            if (tab == 1) {
+                OutlinedButton(edit, Modifier.fillMaxWidth()) { Text(tr(R.string.settings)) }
+                if (hosts.isEmpty()) Note(tr(R.string.setup_hint))
+                if (live && hosts.isNotEmpty()) Block {
+                    Note(tr(R.string.test_hint))
+                    OutlinedButton(test, enabled = ready) { Text(tr(if (state.testing) R.string.checking else R.string.test_resolvers)) }
+                    state.tests.forEach { (host, targets) ->
+                        Text(host, fontWeight = FontWeight.Medium)
+                        val hits = targets.filterValues { it }.keys
+                        val misses = targets.keys - hits
+                        if (hits.isNotEmpty()) Note(tr(R.string.test_hits, hits.joinToString()))
+                        if (misses.isNotEmpty()) Text(tr(R.string.test_misses, misses.joinToString()), color = Peach)
+                    }
+                }
+            }
+            if (tab == 2) {
+                Block {
+                    Text(tr(R.string.stats), fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    Note(tr(R.string.queries) + " · " + state.queries + "     " + tr(R.string.switches) + " · " + state.switches)
+                    if (live || state.phase == Phase.FALLBACK) PerformancePanel(state)
+                    if (live && state.smartFallback) Text(tr(R.string.smart_failed), color = Peach)
+                    if (live && mobile && hosts.isNotBlank()) {
+                        Note(tr(R.string.target_count, state.mobileQueries))
+                        RobinDetails(state.robin)
+                        state.lastMobile?.let { Note(tr(R.string.last_dns, route(it.source, it.smart, true))) }
+                        if (gemini.extended || all) Note(tr(R.string.wide_count, state.extendedQueries, state.extendedFallbacks))
+                    }
+                }
+                Block {
+                    Text(tr(R.string.change_history), fontWeight = FontWeight.Bold)
+                    if (history.isEmpty()) Note(tr(R.string.no_changes))
+                    history.forEach { change ->
+                        Text(change.from + "  →  " + change.to, fontSize = 14.sp)
+                        Note(stamp(change.at) + "  ·  " + tr(when (change.reason) {
+                            "manual" -> R.string.man_changed
+                            "quality" -> R.string.response_reason
+                            "priority" -> R.string.priority_restored
+                            "rating" -> R.string.better
+                            "cooldown" -> R.string.cooling
+                            "unusable_answer" -> R.string.missing_address
+                            else -> R.string.exchange_failed
+                        }))
+                    }
+                }
+                LogPanel(state)
+                PreviousExit()
+            }
+            if (tab == 3) {
+                Block {
+                    Text(tr(R.string.appearance), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr(R.string.light_theme), Modifier.weight(1f))
+                        Switch(light, { theme() })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr(R.string.language), Modifier.weight(1f))
+                        listOf("en", "ru").forEach { code ->
+                            FilterChip(lang == code, { change(code) }, { Text(code.uppercase()) }, Modifier.padding(start = 6.dp))
+                        }
+                    }
+                }
+                Block {
+                    Text(tr(R.string.settings), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Note(tr(R.string.wifi) + " · " + primary.title)
+                    Note(tr(R.string.cellular) + " · " + cellular.title)
+                    OutlinedButton(edit) { Text(tr(R.string.edit)) }
+                    if (hosts.isNotEmpty() && !gemini.extended) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(tr(R.string.all_label), Modifier.weight(1f))
+                            Switch(all, setAll, enabled = !state.running)
+                        }
+                        Note(tr(R.string.all_hint))
+                    }
+                    if (mobile && hosts.isNotEmpty()) {
+                        Note(tr(R.string.gemini_pref, pin.ifEmpty { tr(R.string.shared_order) }))
+                        if (gemini.extended) Text(tr(R.string.wide_active, pin), color = Peach)
+                        OutlinedButton(chooseGemini) { Text(tr(R.string.gemini_choose)) }
+                    } else Note(tr(R.string.mobile_off))
+                }
+                Block {
+                    Text(tr(R.string.intervals), fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    Note(tr(R.string.frequency))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        intervals.forEachIndexed { index, pair ->
+                            FilterChip(speed == index, { setSpeed(index) }, { Text("${pair.first} / ${pair.second}") },
+                                enabled = !state.running)
+                        }
+                    }
+                    if (state.running) Note(tr(R.string.disconnect_first))
+                    Note(tr(R.string.auto_detail, timing(speed).first, timing(speed).second))
+                }
+                Note("UniDNS  ·  " + BuildConfig.VERSION_NAME, true)
+            }
         }
-        Note(tr(R.string.auto_detail))
-        if (pin.isNotBlank()) Note(tr(R.string.site_pin, pin))
-        when {
-            !state.running && failed -> Text(tr(R.string.failed), color = Peach)
-            !state.running && sample.rows.isNotEmpty() -> Note(tr(R.string.preview_sites))
-            live && review.manual -> Text(tr(R.string.manual_sites, review.selected), color = Violet)
-            live && automatic && !pending -> ReviewCountdown(review.clock)
+        NavigationBar(containerColor = Panel, windowInsets = WindowInsets(0,0,0,0)) {
+            titles.forEachIndexed { i, title ->
+                NavigationBarItem(selected = tab == i, onClick = { tab = i },
+                    icon = { Symbol(i, if (tab == i) Mint else Muted) },
+                    label = { Text(tr(if (i == 2) R.string.short_log else title), fontSize = 11.sp, maxLines = 1) },
+                    colors = NavigationBarItemDefaults.colors(indicatorColor = Mint.copy(.12f), selectedTextColor = Mint,
+                        unselectedTextColor = Muted))
+            }
         }
-        if (review.rows.isNotEmpty() && review.rows.none { row -> row.eligible(pin).any { it.good } })
-            Text(tr(R.string.no_pages), color = Peach)
-        review.rows.forEach { row ->
-            HorizontalDivider(color = Muted.copy(.2f))
-            val selected = live && row.server == review.selected
+    }
+    detail?.let { (site, host) ->
+        val row = review.rows.find { it.server == host }
+        if (row != null) {
+            val pinned = pin.isNotEmpty() && site == "Gemini"
+            val other = review.alternative(site, pin, System.currentTimeMillis(), timing(speed).second * 60_000L)
+            SiteSheet(site, row, other, pinned, hosts.isBlank() || all, ready, live && host == selected,
+                inspect, choose) { detail = null }
+        }
+    }
+}
+
+@Composable
+private fun Symbol(index: Int, tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier.size(24.dp)) {
+        val unit = size.minDimension / 24f
+        scale(unit, unit, Offset.Zero) {
+            fun line(x: Float, y: Float, x2: Float, y2: Float, width: Float = 1.8f) =
+                drawLine(tint, Offset(x,y), Offset(x2,y2), width, StrokeCap.Round)
+            fun outline(vararg points: Int) {
+                val path = Path().apply {
+                    moveTo(points[0].toFloat(), points[1].toFloat())
+                    for (i in 2 until points.size step 2) lineTo(points[i].toFloat(), points[i+1].toFloat())
+                }
+                drawPath(path, tint, style = Stroke(1.8f, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+            }
+            val pivot = Offset(12f,12f)
+            when (index) {
+                0 -> outline(3,10,12,3,21,10,21,21,15,21,15,14,9,14,9,21,3,21,3,10)
+                1 -> { outline(2,7,12,2,22,7,12,12,2,7); outline(2,12,12,17,22,12); outline(2,17,12,22,22,17) }
+                2 -> outline(1,12,6,12,9,4,14,20,17,12,23,12)
+                3 -> {
+                    drawCircle(tint, 7.5f, pivot, style = Stroke(2f))
+                    drawCircle(tint, 3f, pivot, style = Stroke(1.8f))
+                    repeat(8) { rotate(45f*it,pivot) { line(12f,2f,12f,4f,3f) } }
+                }
+                4 -> repeat(6) { rotate(60f*it,pivot) {
+                    drawRoundRect(tint, Offset(8f,2f), androidx.compose.ui.geometry.Size(8f,11f),
+                        androidx.compose.ui.geometry.CornerRadius(4f), style = Stroke(1.45f))
+                } }
+                5 -> repeat(12) { rotate(30f*it,pivot) { line(12f,2f,12f,12f,2.1f) } }
+                6 -> {
+                    val star = Path().apply {
+                        moveTo(12f,0f)
+                        quadraticBezierTo(13f,11f,24f,12f); quadraticBezierTo(13f,13f,12f,24f)
+                        quadraticBezierTo(11f,13f,0f,12f); quadraticBezierTo(11f,11f,12f,0f)
+                    }
+                    drawPath(star, Brush.linearGradient(listOf(Color(0xFF579DFF),Color(0xFF9C64FD),Color(0xFFFF69A1)),
+                        start = Offset(1f,18f), end = Offset(21f,4f)))
+                }
+                7 -> { drawCircle(tint, 10f, pivot, style = Stroke(1.8f)); outline(7,12,11,16,17,9) }
+                8 -> { outline(12,2,23,21,1,21,12,2); line(12f,9f,12f,13f); line(12f,16.5f,12f,17f) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ServiceLogo(site: String) {
+    when (site) {
+        "Claude" -> Symbol(5, Color(0xFFEA783F))
+        "Gemini" -> Symbol(6, Violet)
+        else -> Symbol(4, MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+@Composable
+private fun Website.title() = when {
+    good -> tr(if (total < 2500) R.string.reply_ok else R.string.reply_slow)
+    reason == "region" -> tr(R.string.reply_region)
+    reason == "redirect" -> tr(R.string.redirect, code)
+    reason == "dns" -> tr(R.string.dns_error)
+    reason == "https" -> tr(R.string.failed)
+    reason == "timeout" -> tr(R.string.site_timeout)
+    reason == "empty" -> tr(R.string.site_empty)
+    reason == "blocked" || code == 403 -> tr(R.string.reply_denied)
+    reason == "unknown" -> tr(R.string.site_unknown)
+    else -> "HTTP $code"
+}
+
+private fun Website.explanation() = when {
+    good -> if (total < 2500) R.string.diagnostics else R.string.explain_slow
+    reason == "region" -> R.string.explain_region
+    reason == "blocked" || code == 403 -> R.string.explain_deny
+    reason == "redirect" -> R.string.explain_redirect
+    reason == "timeout" -> R.string.explain_timeout
+    reason == "dns" -> R.string.explain_dns
+    reason == "https" -> R.string.explain_https
+    else -> R.string.explain_other
+}
+
+@Composable
+private fun SiteLine(site: String, result: Website?, open: () -> Unit) {
+    val ok = result?.good == true && result.total < 2500
+    Row(Modifier.fillMaxWidth().clickable(enabled = result != null, onClick = open)
+        .heightIn(min = 50.dp).padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ServiceLogo(site)
+        Text(site, Modifier.weight(1f), fontWeight = FontWeight.Medium)
+        if (result == null) Note(tr(R.string.unchecked)) else {
+            Symbol(if (ok) 7 else 8, if (ok) Mint else Peach, Modifier.size(18.dp))
+            Text(if (result.good) tr(R.string.latency_ms, result.total) else if (result.reason == "region")
+                tr(R.string.site_region) else result.title(), color = if (ok) Mint else Peach,
+                fontSize = 13.sp, textAlign = TextAlign.End, modifier = Modifier.widthIn(max = 112.dp))
+            Text("›", fontSize = 21.sp, color = Muted)
+        }
+    }
+}
+
+private fun stamp(ms: Long) = DateFormat.getTimeInstance(DateFormat.MEDIUM).format(Date(ms))
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SiteSheet(site: String, row: ServerRow, other: ServerRow?, pinned: Boolean, all: Boolean,
+                      actionEnabled: Boolean, canUse: Boolean, retry: () -> Unit, choose: (String) -> Unit, close: () -> Unit) {
+    val result = row.replies[site] ?: return
+    val accent = if (result.good && result.total < 2500) Mint else Peach
+    var details by remember { mutableStateOf(false) }
+    ModalBottomSheet(onDismissRequest = close, containerColor = Panel,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text((if (selected) "● " else "") + row.server, fontWeight = FontWeight.SemiBold,
-                        color = if (selected) Mint else MaterialTheme.colorScheme.onSurface)
-                    Note(tr(R.string.updated_site, DateFormat.getTimeInstance(DateFormat.MEDIUM).format(Date(row.updated))))
-                }
-                if (live && !selected && row.replies.values.any { it.code > 0 }) {
-                    TextButton({ choose(row.server) }, enabled = !pending && !state.testing) { Text(tr(R.string.use_server)) }
-                }
+                ServiceLogo(site)
+                Text(site, Modifier.weight(1f).padding(start = 10.dp), fontWeight = FontWeight.Bold, fontSize = 24.sp)
+                IconButton(close) { Text("×", fontSize = 28.sp) }
             }
-            row.replies.forEach { (name, site) ->
-                var expanded by remember(row.server, name) { mutableStateOf(false) }
-                val reason = when (site.reason) {
-                    "region" -> tr(R.string.site_region)
-                    "blocked" -> tr(R.string.site_block)
-                    "redirect" -> tr(R.string.redirect, site.code)
-                    "unknown" -> tr(R.string.site_unknown)
-                    "empty" -> tr(R.string.site_empty)
-                    "timeout" -> tr(R.string.site_timeout)
-                    "dns" -> tr(R.string.dns_error)
-                    "https" -> tr(R.string.failed)
-                    else -> "HTTP ${site.code}"
-                }
-                Row(Modifier.clickable { expanded = !expanded }, verticalAlignment = Alignment.CenterVertically) {
-                    Text(name, Modifier.weight(.37f), fontSize = 14.sp)
-                    Text(reason + " · " + tr(R.string.latency_ms, site.total), Modifier.weight(.63f),
-                        color = if (site.good && site.total < 2500) Violet else Peach, textAlign = TextAlign.End, fontSize = 14.sp)
-                }
-                if (expanded) Note("DNS " + tr(R.string.latency_ms, site.dnsMs) + " · HTTPS " +
-                    tr(R.string.latency_ms, site.webMs) + if (site.code > 0) " · HTTP ${site.code}" else "")
+            Text(result.title(), color = accent, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            Text(tr(result.explanation()))
+            Note(row.server + "  ·  " + tr(R.string.latency_ms, result.total) + "  ·  " + stamp(row.updated))
+            TextButton({ details = !details }) { Text((if (details) "−  " else "+  ") + tr(R.string.technical)) }
+            if (details) Note("DNS " + tr(R.string.latency_ms, result.dnsMs) + " · HTTPS " +
+                tr(R.string.latency_ms, result.webMs) + if (result.code > 0) " · HTTP ${result.code}" else "")
+            if (pinned) Note(tr(R.string.site_pin, row.server))
+            else if (canUse && (!result.good || result.total >= 2500)) {
+                if (other != null) {
+                    Text(tr(R.string.try_another), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Column(Modifier.fillMaxWidth().border(1.dp, Mint, RoundedCornerShape(14.dp)).padding(14.dp)) {
+                        Text(other.server, color = Mint, fontWeight = FontWeight.Bold)
+                        val candidate = other.replies.getValue(site)
+                        Note(candidate.title() + " · " + tr(R.string.latency_ms, candidate.total) + " · " + stamp(other.updated))
+                    }
+                    Note(tr(if (all) R.string.affect_all else R.string.affect_ai))
+                    Button({ choose(other.server); close() }, Modifier.fillMaxWidth(), enabled = actionEnabled) { Text(tr(R.string.switch_dns)) }
+                } else Note(tr(R.string.no_other))
             }
+            OutlinedButton({ close(); retry() }, Modifier.fillMaxWidth(), enabled = actionEnabled) { Text(tr(R.string.again)) }
         }
-        Note(tr(R.string.diagnostics))
     }
 }
 
@@ -525,7 +731,7 @@ private fun PerformancePanel(state: Status) {
     if (completed > 0) Note(tr(R.string.avg_ms, data.averageMs))
     Note(tr(R.string.cache_hits, data.hits, data.merged))
     if (data.overloaded > 0) Text(tr(R.string.overloaded, data.overloaded), color = Peach, fontSize = 13.sp)
-    data.change?.let {
+    data.history.firstOrNull()?.let {
         val why = tr(when (it.reason) {
             "manual" -> R.string.use_server
             "quality" -> R.string.auto_sites

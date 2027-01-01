@@ -13,8 +13,26 @@ data class ServerRow(val server: String, val replies: Map<String, Website>, val 
     fun degraded(pin: String) = eligible(pin).any { !it.good || it.total >= 2500 }
 }
 
+internal val intervals = listOf(1 to 3, 2 to 5, 5 to 15)
+internal fun timing(index: Int) = intervals.getOrNull(index) ?: intervals[1]
+
+// Never suggest a different server for a pinned service. Prefer routes that
+// also serve the other websites. Old results are not evidence of availability.
+internal fun ReviewState.alternative(site: String, pin: String, now: Long, lifetime: Long): ServerRow? {
+    if (site == "Gemini" && pin.isNotEmpty()) return null
+    val current = rows.find { it.server == selected }?.replies?.get(site)
+    return rows.filter { it.server != selected && it.replies[site]?.good == true &&
+        (current?.good != true || it.replies.getValue(site).total < current.total) &&
+        now - it.updated in 0..lifetime }
+        .sortedWith(compareByDescending<ServerRow> { row -> row.eligible(pin).count { it.good } }
+            .thenBy { it.replies.getValue(site).total }).firstOrNull()
+}
+
 data class ReviewClock(val active: Long = 0, val all: Long = 0) {
-    fun after(start: Long, full: Boolean) = ReviewClock(start + 120_000, if (full) start + 300_000 else all)
+    fun after(start: Long, full: Boolean, speed: Int = 1): ReviewClock {
+        val (activeMinutes, allMinutes) = timing(speed)
+        return ReviewClock(start + activeMinutes * 60_000L, if (full) start + allMinutes * 60_000L else all)
+    }
     fun next() = minOf(active, all)
 }
 

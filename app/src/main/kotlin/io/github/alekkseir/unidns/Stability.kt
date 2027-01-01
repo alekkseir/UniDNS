@@ -125,4 +125,4 @@ internal class Recovery {
     }
 }
 
-data class SwitchInfo(val from: String, val to: String, val reason: String)
+data class SwitchInfo(val from: String, val to: String, val reason: String, val at: Long = System.currentTimeMillis())
